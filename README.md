@@ -1,8 +1,10 @@
 # Freehand Sidebar
 
+**Windows x64 · WSL required · VS Code 1.150+**
+
 Work with Freehand AI agents directly in VS Code. Manage conversations, connect local and cloud models, inspect tool activity, and review code changes without leaving your editor.
 
-**Requires Windows x64, desktop VS Code 1.150+ and [Freehand](https://github.com/microsoft/FreeHand) in WSL.** The extension starts the background server in WSL when needed. This independent project is not an official Microsoft or Freehand product. [Privacy notice](PRIVACY.md).
+The extension starts the [Freehand](https://github.com/microsoft/FreeHand) background server in WSL when needed. This independent project is not an official Microsoft or Freehand product. [Privacy notice](PRIVACY.md).
 
 ## Get started
 
@@ -91,6 +93,6 @@ No project checks run by default.
 
 ## Development
 
-Run `npm ci`, `npm run lint` and `npm test`. Press **F5** for an Extension Development Host. Package with `npm run package:vsix`, then run `npm run verify:vsix`. To regenerate the four documentation images, install Chromium with `npx playwright install chromium` and run `npm run screenshots` after compilation. The fixture uses no real accounts or sessions.
+Run `npm ci`, `npm run lint` and `npm test`. Press **F5** for an Extension Development Host. Package with `npm run package:vsix`, then run `npm run verify:vsix`. To regenerate the four documentation images, install Chromium with `npx playwright install chromium` and run `npm run screenshots` after compilation. The fixture uses no real accounts or sessions. Run `npm run icon` to regenerate the Marketplace PNG from `media/icon.svg` with Chromium.
 
 After compilation, `node scripts/check-wsl.cjs` runs integration checks against a temporary Freehand home and Git repository. It expects Freehand installed by uv in the default WSL distribution. Add `--basalt` for local discovery or `--basalt --generate` to also send and interrupt local test requests.

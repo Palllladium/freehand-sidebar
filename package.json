@@ -1,7 +1,7 @@
 {
   "name": "freehand-sidebar",
   "displayName": "Freehand Sidebar",
-  "description": "Work with Freehand AI agents directly in VS Code. Manage conversations, connect local and cloud models, inspect tool activity, and review code changes without leaving your editor.",
+  "description": "Freehand AI agents for VS Code on Windows x64 with WSL. Chat with local and cloud models, inspect tool activity, and review code changes.",
   "icon": "media/icon.png",
   "keywords": [
     "freehand",
@@ -24,7 +24,7 @@
   "os": [
     "win32"
   ],
-  "version": "1.0.0",
+  "version": "1.0.1",
   "overrides": {
     "katex": "0.19.1"
   },
@@ -65,7 +65,8 @@
     "test:panel": "node scripts/check-panel.cjs",
     "package:vsix": "npx --yes @vscode/vsce@4.1.1 package --target win32-x64",
     "verify:vsix": "python scripts/check-vsix.py",
-    "screenshots": "node scripts/screenshots.cjs"
+    "screenshots": "node scripts/screenshots.cjs",
+    "icon": "node scripts/icon.cjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -192,5 +193,9 @@
   "homepage": "https://github.com/Palllladium/freehand-sidebar#readme",
   "bugs": {
     "url": "https://github.com/Palllladium/freehand-sidebar/issues"
+  },
+  "galleryBanner": {
+    "color": "#141518",
+    "theme": "dark"
   }
 }

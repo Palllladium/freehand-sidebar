@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- Match the extension and sidebar icons to the chat interface. Show Windows x64 and WSL requirements in search results.
+
 ## 1.0.0
 
 First public release for Windows x64 with Freehand in WSL.
