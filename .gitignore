@@ -1,0 +1,11 @@
+node_modules/
+out/
+*.vsix
+
+# Local development notes (not for distribution)
+HANDOFF.local.md
+project-checks.local.json
+
+freehand-sidebar-source-*.zip
+RELEASE.md
+*.local.md

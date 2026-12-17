@@ -1,0 +1,196 @@
+{
+  "name": "freehand-sidebar",
+  "displayName": "Freehand Sidebar",
+  "description": "Work with Freehand AI agents directly in VS Code. Manage conversations, connect local and cloud models, inspect tool activity, and review code changes without leaving your editor.",
+  "icon": "media/icon.png",
+  "keywords": [
+    "freehand",
+    "ai",
+    "chat",
+    "coding agent",
+    "wsl",
+    "sidebar",
+    "mcp",
+    "local models",
+    "ollama",
+    "openai",
+    "claude",
+    "codex"
+  ],
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "os": [
+    "win32"
+  ],
+  "version": "1.0.0",
+  "overrides": {
+    "katex": "0.19.1"
+  },
+  "publisher": "palllladium",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Palllladium/freehand-sidebar.git"
+  },
+  "engines": {
+    "vscode": "^1.150.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Freehand agents and project tools can read files and run commands. Trust this workspace to use Freehand Sidebar."
+    }
+  },
+  "main": "./out/extension.js",
+  "files": [
+    "out",
+    "media/freehand.svg",
+    "media/icon.png",
+    "media/panel.css",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "PRIVACY.md"
+  ],
+  "scripts": {
+    "compile": "tsc -p . && node scripts/bundle-view.cjs",
+    "lint": "eslint .",
+    "test": "npm run compile && node --test test/*.test.cjs",
+    "vscode:prepublish": "npm run compile -- --minify && node scripts/strip-source-maps.cjs",
+    "test:panel": "node scripts/check-panel.cjs",
+    "package:vsix": "npx --yes @vscode/vsce@4.1.1 package --target win32-x64",
+    "verify:vsix": "python scripts/check-vsix.py",
+    "screenshots": "node scripts/screenshots.cjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.7",
+    "@types/vscode": "1.146.0",
+    "@vscode/markdown-it-katex": "1.1.2",
+    "esbuild": "0.28.2",
+    "eslint": "10.16.0",
+    "highlight.js": "^11.13.0",
+    "markdown-it": "15.0.3",
+    "playwright": "1.66.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0"
+  },
+  "contributes": {
+    "keybindings": [
+      {
+        "command": "freehandSidebar.find",
+        "key": "ctrl+f",
+        "when": "focusedView == freehandSidebar.sessions"
+      }
+    ],
+    "commands": [
+      {
+        "command": "freehandSidebar.find",
+        "title": "Find in Chat",
+        "category": "Freehand"
+      },
+      {
+        "command": "freehandSidebar.connectByUrl",
+        "title": "Connect by URL",
+        "category": "Freehand"
+      },
+      {
+        "command": "freehandSidebar.addSelection",
+        "title": "Add Editor Selection to Chat",
+        "category": "Freehand"
+      },
+      {
+        "command": "freehandSidebar.stopServer",
+        "title": "Stop Background Server",
+        "category": "Freehand"
+      },
+      {
+        "command": "freehandSidebar.shutdownWsl",
+        "title": "Shut Down WSL",
+        "category": "Freehand"
+      }
+    ],
+    "configuration": {
+      "title": "Freehand Sidebar",
+      "properties": {
+        "freehandSidebar.wslDistro": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "WSL distribution where Freehand is installed. Empty uses the default WSL distribution."
+        },
+        "freehandSidebar.notifyWhenDone": {
+          "type": "boolean",
+          "default": true,
+          "description": "Notify when the open Freehand chat finishes while the sidebar is hidden or VS Code is in the background."
+        },
+        "freehandSidebar.wslUser": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "Linux user signed in to Freehand. Empty uses the distribution's default user."
+        },
+        "freehandSidebar.wslLauncher": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "Optional absolute path to the Freehand executable or a compatible wrapper. Empty searches PATH and ~/.local/bin."
+        },
+        "freehandSidebar.wslLauncherArgs": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "Optional space-separated arguments passed to the WSL launcher before `web --background`. Only used when wslLauncher is set."
+        },
+        "freehandSidebar.leanMountCheck": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Legacy check flag.",
+          "deprecationMessage": "Move your folder and check arguments to freehandSidebar.wslProjectChecks before removing this flag."
+        },
+        "freehandSidebar.wslProjectChecks": {
+          "type": "object",
+          "scope": "application",
+          "default": {},
+          "markdownDescription": "Map exact project folder names to lists of literal arguments for `#freehandSidebar.wslLauncher#`. Matching paths (including subfolders) require a successful check before creating a session or sending a message. Replaces launch arguments for the check only. Use only a trusted wrapper and non-destructive checks.",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "freehandSidebar",
+          "title": "Freehand",
+          "icon": "media/freehand.svg"
+        }
+      ]
+    },
+    "views": {
+      "freehandSidebar": [
+        {
+          "id": "freehandSidebar.sessions",
+          "name": "Freehand",
+          "type": "webview"
+        }
+      ]
+    }
+  },
+  "homepage": "https://github.com/Palllladium/freehand-sidebar#readme",
+  "bugs": {
+    "url": "https://github.com/Palllladium/freehand-sidebar/issues"
+  }
+}

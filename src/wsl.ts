@@ -1,0 +1,135 @@
+import { execFile } from 'node:child_process';
+import { join, posix } from 'node:path';
+import { promisify } from 'node:util';
+import { parseSignInLink } from './freehand';
+
+const execute = promisify(execFile);
+
+export async function localModels(settings: WslSettings, port = 8100): Promise<LocalModel[]> {
+  try {
+    const raw = await runWsl(settings, ['/usr/bin/curl', '-q', '--noproxy', '*', '-fsS', '--max-time', '4',
+      '--max-filesize', '1048576', `http://127.0.0.1:${port}/v1/models`], 6500);
+    const result = JSON.parse(raw) as { data: { id: string; meta?: { n_ctx?: number } }[] };
+    const models = result.data.filter(m => typeof m.id === 'string' && m.id.length && m.id.length <= 500)
+      .map(m => ({ id: m.id, context: Number.isSafeInteger(m.meta?.n_ctx) ? m.meta?.n_ctx : undefined }));
+    if (models.length) return models;
+  } catch { /* Do not forward WSL output to the webview. */ }
+  throw new Error(`No models at 127.0.0.1:${port}/v1 from WSL. Check the port or enter the model ID manually.`);
+}
+export const wslExecutable = () => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wsl.exe');
+
+export interface WslSettings {
+  distro: string;
+  user: string;
+  launcher: string;
+  launcherArgs: string;
+  projectChecks: Record<string, string[]>;
+  legacyCheck: boolean;
+}
+
+async function runWsl(settings: WslSettings, args: string[], timeout: number): Promise<string> {
+  if (process.platform !== 'win32') throw new Error('Freehand auto-connect requires Windows with WSL.');
+  if (settings.launcher && !posix.isAbsolute(settings.launcher)) throw new Error('Use an absolute Linux path for the WSL launcher.');
+  try {
+    const target = [...(settings.distro ? ['--distribution', settings.distro] : []), ...(settings.user ? ['--user', settings.user] : [])];
+    const { stdout } = await execute(wslExecutable(), [...target, '--exec', ...args], {
+      timeout,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+    });
+    return stdout.trim();
+  } catch {
+    // The launcher prints a credential. Never surface child-process output or errors as-is.
+    throw new Error(`Could not run Freehand in ${settings.distro || 'the default WSL distribution'}. Check that Freehand is installed and the WSL settings are correct.`);
+  }
+}
+
+// The launch script is a constant: the launcher and its optional arguments arrive as positional parameters,
+// so no user-supplied string is ever interpolated into the script (no shell injection).
+// A graphical launch has no interactive shell setup. Use the user's WSL Node, if installed
+// with NVM, because Freehand starts coding agents that need it. One stable lock file keeps
+// concurrent windows from launching duplicate servers even when launch paths differ.
+export function launchCommand(): string {
+  return 'if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh" --no-use; '
+    + 'nvm use --silent default >/dev/null 2>&1; fi; '
+    + 'export PATH="$HOME/.local/bin:$PATH"; cd "$HOME" || exit 1; '
+    + 'mkdir -p "$HOME/.cache"; lock="$HOME/.cache/freehand-sidebar.lock"; '
+    + 'if [ -n "$1" ]; then exec /usr/bin/flock --close --wait 50 "$lock" "$@" web --background; fi; '
+    + 'freehand_bin=$(command -v freehand) || exit 127; exec /usr/bin/flock --close --wait 50 "$lock" "$freehand_bin" web --background';
+}
+
+export async function connectToWsl(settings: WslSettings) {
+  // 90 s leaves room for the 50 s flock wait plus a cold WSL boot and server startup.
+  const args = settings.launcher ? settings.launcherArgs.split(/\s+/).filter(Boolean) : [];
+  const stdout = await runWsl(settings, ['/bin/bash', '-c', launchCommand(), 'freehand-sidebar', settings.launcher, ...args], 90000);
+  try {
+    const { url } = JSON.parse(stdout) as { url: string };
+    return parseSignInLink(url);
+  } catch {
+    throw new Error('The WSL launcher did not return a local Freehand sign-in URL.');
+  }
+}
+
+export async function toWslPath(settings: WslSettings, path: string): Promise<string> {
+  const unc = /^\\\\(?:wsl\$|wsl\.localhost)\\([^\\]+)(.*)$/i.exec(path);
+  if (unc) {
+    const distro = settings.distro || await runWsl(settings, ['/usr/bin/printenv', 'WSL_DISTRO_NAME'], 8000);
+    if (unc[1].toLowerCase() !== distro.toLowerCase()) throw new Error('This folder belongs to a different WSL distribution.');
+    return unc[2].replaceAll('\\', '/') || '/';
+  }
+  const mapped = await runWsl(settings, ['/usr/bin/wslpath', '-a', '-u', path], 8000);
+  if (!mapped.startsWith('/')) throw new Error('Could not translate the workspace path to WSL.');
+  return mapped;
+}
+
+export async function toWindowsPath(settings: WslSettings, path: string) {
+  if (!posix.isAbsolute(path) || path.startsWith('//') || /[\x00-\x1f]/.test(path)) throw new Error('Invalid WSL file path.');
+  try { return await runWsl(settings, ['/usr/bin/wslpath', '-w', path], 8000); }
+  catch { throw new Error(`Could not map the WSL file to Windows: ${path}`); }
+}
+
+export async function findLocalSource(settings: WslSettings, roots: string[], name: string) {
+  if (!roots.length || !name || name.includes('/')) return [];
+  const literal = name.replace(/[\\*?[\]]/g, '\\$&');
+  const excluded = ['.git', 'node_modules', '.lake', '.venv'];
+  try {
+    const output = await runWsl(settings, ['/usr/bin/find', '-P', ...roots, '-maxdepth', '8', '(',
+      '-type', 'd', '(', ...excluded.flatMap((dir, index) => [...(index ? ['-o'] : []), '-name', dir]), ')', '-prune', ')',
+      '-o', '-type', 'f', '-name', literal, '-print0'], 5000);
+    return output.split('\0').filter(Boolean).slice(0, 40);
+  } catch { return []; }
+}
+
+export async function shutDownWsl() {
+  if (process.platform !== 'win32') throw new Error('This command requires Windows.');
+  try { await execute(wslExecutable(), ['--shutdown'], { timeout: 15000, windowsHide: true }); }
+  catch { throw new Error('Windows could not shut down WSL.'); }
+}
+
+// The project can select a check by folder name, never supply executable code or arguments.
+export function projectCommands(settings: WslSettings, cwd: string | null): string[][] {
+  if (!cwd) return [];
+  const rules = settings.projectChecks;
+  const invalid = new Error('Check freehandSidebar.wslProjectChecks: use folder names and non-empty lists of literal arguments.');
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw invalid;
+  if (settings.legacyCheck && !Object.keys(rules).length) {
+    throw new Error('Your old project check has not been migrated. Configure freehandSidebar.wslProjectChecks in User Settings before continuing.');
+  }
+  const folders = new Set(posix.normalize(cwd).split('/'));
+  const commands: string[][] = [];
+  for (const [folder, args] of Object.entries(rules)) {
+    if (!folder || folder === '.' || folder === '..' || /[/\\\x00-\x1f]/.test(folder) || !Array.isArray(args)
+        || !args.length || args.some(arg => typeof arg !== 'string' || !arg || arg.includes('\0'))) throw invalid;
+    if (!folders.has(folder)) continue;
+    if (!posix.isAbsolute(settings.launcher)) throw new Error('Project checks require an absolute freehandSidebar.wslLauncher path.');
+    commands.push([settings.launcher, ...args]);
+  }
+  return commands;
+}
+
+export async function checkProject(settings: WslSettings, cwd: string | null): Promise<void> {
+  for (const args of projectCommands(settings, cwd)) {
+    try { await runWsl(settings, args, 8000); }
+    catch { throw new Error('WSL project check failed. Check your launcher and freehandSidebar.wslProjectChecks.'); }
+  }
+}
