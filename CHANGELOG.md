@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- Stack up to three independent chats in the sidebar. Resize, collapse, maximize and restore panes, with keyboard navigation and a compact layout.
+- Remember the workspace layout for WSL auto-connect and defer rendering for hidden panes.
+- Show opening feedback immediately and give typing priority over background formatting in all panes.
+- Preserve the visible block when a long conversation refreshes above the reading position.
+
 ## 1.0.1
 
 - Match the extension and sidebar icons to the chat interface. Show Windows x64 and WSL requirements in search results.

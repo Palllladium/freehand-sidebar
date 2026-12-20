@@ -1,7 +1,7 @@
 // Use rendered Markdown headings, not lines beginning with '#'. Occurrences are distinct even for equal text.
-export function setupOutline(log: HTMLElement, main: HTMLElement, search: (text: string) => void,
+export function setupOutline(root: ShadowRoot, signal: AbortSignal, log: HTMLElement, main: HTMLElement, search: (text: string) => void,
   docked: boolean, saveDock: (value: boolean) => void) {
-  const get = (id: string) => document.getElementById(id)!;
+  const get = (id: string) => root.getElementById(id)!;
   const panel = get('inspector');
   const input = get('outline-filter') as HTMLInputElement;
   const list = get('inspector-list');
@@ -14,9 +14,9 @@ export function setupOutline(log: HTMLElement, main: HTMLElement, search: (text:
 
   function layout() {
     pin.setAttribute('aria-pressed', String(docked));
-    document.body.classList.toggle('docked', !panel.hidden && docked && wide.matches);
+    root.querySelector('.pane-shell')!.classList.toggle('docked', !panel.hidden && docked && wide.matches);
   }
-  wide.addEventListener('change', layout);
+  wide.addEventListener('change', layout, { signal });
   pin.onclick = () => { docked = !docked; saveDock(docked); layout(); };
   function close(focus = false) {
     if (panel.hidden) return;
@@ -47,7 +47,7 @@ export function setupOutline(log: HTMLElement, main: HTMLElement, search: (text:
     if (panel.hidden) return;
     const query = input.value.toLowerCase().trim();
     const selection = list.scrollTop;
-    const previous = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const previous = buttons.indexOf(root.activeElement as HTMLButtonElement);
     targets = []; buttons = [];
     const fragment = document.createDocumentFragment();
     let request = '';
@@ -102,7 +102,7 @@ export function setupOutline(log: HTMLElement, main: HTMLElement, search: (text:
   panel.onkeydown = event => {
     if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
     event.preventDefault();
-    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const index = buttons.indexOf(root.activeElement as HTMLButtonElement);
     buttons[Math.max(0, index + (event.key === 'ArrowDown' ? 1 : -1))]?.focus();
   };
   get('outline').onclick = () => {
@@ -115,12 +115,13 @@ export function setupOutline(log: HTMLElement, main: HTMLElement, search: (text:
   };
   get('close-inspector').onclick = () => close(true);
   get('jump-latest').onclick = () => { close(); get('latest').click(); };
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !document.querySelector('dialog[open], :popover-open') && !event.defaultPrevented) close(true);
+  root.addEventListener('keydown', e => {
+    const event = e as KeyboardEvent;
+    if (event.key === 'Escape' && !root.querySelector('dialog[open], :popover-open') && !event.defaultPrevented) close(true);
   });
   document.addEventListener('pointerdown', event => {
-    if (!panel.hidden && !(wide.matches && docked) && !(event.target as Element).closest('#inspector, #outline')) close();
-  });
+    if (!panel.hidden && !(wide.matches && docked) && !event.composedPath().includes(panel) && !event.composedPath().includes(get('outline'))) close();
+  }, { signal });
   return { close, changed() {
     if (panel.hidden) return;
     clearTimeout(timer); timer = setTimeout(render, 160);

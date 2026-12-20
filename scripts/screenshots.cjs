@@ -88,6 +88,20 @@ async function main() {
         '**12 tests passed.** The changes are ready for review.'].join('\n\n'),
       [['src/filter.py', 16, 2], ['src/stream.py', 8, 3], ['tests/test_filter.py', 27, 0], ['README.md', 9, 1]]));
     await capture('review', ['.message.user', '.diff-card', '.diff-undo', '.reply-actions']);
+    const chats = [
+      conversation('Can we smooth each reading as it arrives?', [], 'Yes. Keep the previous estimate and update it for each new sample:\n\n$$s_t = \\alpha x_t + (1 - \\alpha) s_{t-1}$$'),
+      conversation('How does the legend look in dark mode?', [], 'The labels now meet the **4.5:1 contrast ratio**. The map uses both colors and patterns to distinguish layers.'),
+      conversation('Cache the elevation data.', [], 'I’ll check the cache policy.'),
+    ];
+    const rows = chats.map((_,key) => ({key,weight:1,collapsed:key===2}));
+    await page.evaluate(rows => globalThis.postMessage({type:'layout',layout:{rows,active:0}},'*'), rows);
+    for (const [pane,chat] of chats.entries()) {
+      chat.state = { ...session,...groups[pane].sessions[0],project:groups[pane].path,busy:pane===2,
+        model:profiles[pane].model, since:now-42 };
+      chat.history[1].replyModel = chat.state.model;
+      await page.evaluate(msg => globalThis.postMessage(msg,'*'), { type:'state',pane,state:{...state,revision:++state.revision,conversation:chat} });
+    }
+    await capture('workspace', ['[data-pane="0"] math','[data-pane="1"] .message.user','[data-pane="1"] #send','[data-pane="2"] #pane-activity']);
   } finally { await browser.close(); }
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });

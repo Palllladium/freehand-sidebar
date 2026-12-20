@@ -31,7 +31,7 @@ def main():
         require(z.testzip() is None, 'bad archive checksum')
         names = z.namelist()
         require(len(names) == len(set(names)), 'duplicate archive member')
-        files = {'media/freehand.svg', 'media/icon.png', 'PRIVACY.md', 'media/panel.css',
+        files = {'media/freehand.svg', 'media/icon.png', 'PRIVACY.md',
                  'out/THIRD_PARTY_NOTICES.txt'}
         files.update('out/' + f.stem + '.js' for f in (root / 'src').glob('*.ts') if not f.name.endswith('.d.ts'))
         expected = {'extension.vsixmanifest', '[Content_Types].xml', 'extension/package.json',
@@ -40,6 +40,7 @@ def main():
         require(set(names) == expected, f'unexpected or missing files: {sorted(set(names) ^ expected)}')
         for f in files:
             require(z.read('extension/' + f) == (root / f).read_bytes(), f'stale file: {f}')
+        require(b'.pane-shell' in z.read('extension/out/view.js'), 'missing bundled panel styles')
         identity = ET.fromstring(z.read('extension.vsixmanifest')).find('.//{*}Identity')
         require(identity is not None, 'missing identity')
         for key in ('name', 'publisher', 'version', 'main', 'engines', 'icon', 'capabilities', 'keywords', 'categories'):
@@ -51,7 +52,7 @@ def main():
         readme = z.read('extension/readme.md').decode()
         images = re.findall(r'!\[[^\]]*\]\(([^)]+)\)', readme)
         repo = manifest['repository']['url'].removesuffix('.git')
-        gallery = [f'docs/screenshots/{name}.png' for name in ('sessions', 'chat', 'models', 'review')]
+        gallery = [f'docs/screenshots/{name}.png' for name in ('sessions', 'chat', 'models', 'review', 'workspace')]
         urls = [repo + '/raw/HEAD/' + f for f in gallery]
         require(images == urls, 'unexpected README image URLs')
         privacy = repo + '/blob/HEAD/PRIVACY.md'

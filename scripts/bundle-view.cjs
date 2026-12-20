@@ -4,6 +4,7 @@ const { buildSync } = require('esbuild');
 
 const { metafile } = buildSync({
   entryPoints: ['src/view.ts'], outfile: 'out/view.js', bundle: true, platform: 'browser',
+  loader: { '.css': 'text' },
   sourcemap: true, minify: process.argv.includes('--minify'),
   legalComments: 'eof', metafile: true,
 });

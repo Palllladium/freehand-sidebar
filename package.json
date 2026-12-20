@@ -24,7 +24,7 @@
   "os": [
     "win32"
   ],
-  "version": "1.0.1",
+  "version": "1.1.0",
   "overrides": {
     "katex": "0.19.1"
   },
@@ -51,7 +51,6 @@
     "out",
     "media/freehand.svg",
     "media/icon.png",
-    "media/panel.css",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
@@ -62,7 +61,7 @@
     "lint": "eslint .",
     "test": "npm run compile && node --test test/*.test.cjs",
     "vscode:prepublish": "npm run compile -- --minify && node scripts/strip-source-maps.cjs",
-    "test:panel": "node scripts/check-panel.cjs",
+    "test:panel": "node scripts/check-panel.cjs && node scripts/check-workspace.cjs && node scripts/check-scroll.cjs",
     "package:vsix": "npx --yes @vscode/vsce@4.1.1 package --target win32-x64",
     "verify:vsix": "python scripts/check-vsix.py",
     "screenshots": "node scripts/screenshots.cjs",

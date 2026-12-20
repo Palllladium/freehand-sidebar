@@ -17,9 +17,9 @@ interface SettingsHost {
   showBranch(id: string, branch: string): void;
 }
 
-export function setupSettings(host: SettingsHost) {
-  const dialog = document.querySelector<HTMLDialogElement>('#preferences')!;
-  const container = document.getElementById('settings-body')!;
+export function setupSettings(host: SettingsHost, root: ShadowRoot, pane: number, signal: AbortSignal) {
+  const dialog = root.querySelector<HTMLDialogElement>('#preferences')!;
+  const container = root.getElementById('settings-body')!;
   const tabs = [...dialog.querySelectorAll<HTMLButtonElement>('[data-tab]')];
   let selected: Tab = 'skills';
   let seq = Date.now();
@@ -31,13 +31,13 @@ export function setupSettings(host: SettingsHost) {
     });
   }
   window.addEventListener('message', ({ data }) => {
-    if (data.type !== 'settingsResult') return;
+    if ((data.pane ?? 0) !== pane || data.type !== 'settingsResult') return;
     const job = pending.get(data.seq);
     if (!job) return;
     pending.delete(data.seq);
     if (data.error) job.reject(new Error(data.error));
     else job.resolve(data.result);
-  });
+  }, { signal });
 
   const sections = new Map<Tab, HTMLElement>();
   const summaries = new Map<string, { at: number; value: Promise<ProjectGit> }>();
@@ -60,7 +60,7 @@ export function setupSettings(host: SettingsHost) {
       section.dataset.page = tab;
       sections.set(tab, section);
       container.append(section);
-      setupSection(tab, section, host, dialog, request, git);
+      setupSection(tab, section, host, dialog, request, git, root);
     }
   }
   tabs.forEach((item, index) => {
@@ -74,14 +74,14 @@ export function setupSettings(host: SettingsHost) {
       next.focus(); next.click();
     };
   });
-  document.getElementById('settings-close')!.onclick = () => dialog.close();
+  root.getElementById('settings-close')!.onclick = () => dialog.close();
   dialog.onclose = () => { if (!dialog.open) { sections.clear(); container.replaceChildren(); } };
   return { open, request, reset() { dialog.close(); sections.clear(); container.replaceChildren(); summaries.clear(); } };
 }
 
 // Each tab owns its DOM and in-flight work. Late responses cannot overwrite another tab or its edits.
 function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog: HTMLDialogElement,
-  request: <T>(op: SettingsAction) => Promise<T>, git: (id: string, force: boolean) => Promise<ProjectGit>) {
+  request: <T>(op: SettingsAction) => Promise<T>, git: (id: string, force: boolean) => Promise<ProjectGit>, root: ShadowRoot) {
   const body = element('div', '', 'settings-content');
   const status = element('div', '', 'settings-status');
   status.setAttribute('role', 'status');
@@ -105,7 +105,7 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
     if (style === 'setting-link') item.title = label;
     const back = label === 'Back';
     if (back || /^(Add|New) /.test(label)) {
-      const icon = document.querySelector<HTMLTemplateElement>(back ? '#back-icon' : '#plus-icon')!;
+      const icon = root.querySelector<HTMLTemplateElement>(back ? '#back-icon' : '#plus-icon')!;
       item.prepend(icon.content.cloneNode(true));
     }
     if (back || ['Cancel', 'Revert', 'Reset to Auto'].includes(label)) item.classList.add('quiet');
@@ -202,7 +202,7 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
     browse.onclick = () => file.click();
     if (!items.length) {
       const empty = element('div', '', 'skill-empty');
-      empty.append(document.querySelector<HTMLTemplateElement>('#note-icon')!.content.cloneNode(true),
+      empty.append(root.querySelector<HTMLTemplateElement>('#note-icon')!.content.cloneNode(true),
         element('h3', 'No personal skills yet'), element('small', 'Create reusable instructions or import a SKILL.md file.'));
       body.append(empty);
     }
@@ -410,7 +410,7 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
       control.setAttribute('aria-label', name);
       const caption = element('span', name);
       caption.append(element('small', detail));
-      control.replaceChildren(document.querySelector<HTMLTemplateElement>(`#${icon}-icon`)!.content.cloneNode(true), caption);
+      control.replaceChildren(root.querySelector<HTMLTemplateElement>(`#${icon}-icon`)!.content.cloneNode(true), caption);
       return control;
     }
   }
@@ -520,7 +520,7 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
     const { id, cwd } = session;
     const card = entry([cwd.split('/').filter(Boolean).at(-1) || cwd, current?.environment].filter(Boolean).join(' · '), cwd);
     const folder = element('span', '', projectColor(session.project || cwd));
-    folder.append(document.querySelector<HTMLTemplateElement>('#folder-icon')!.content.cloneNode(true));
+    folder.append(root.querySelector<HTMLTemplateElement>('#folder-icon')!.content.cloneNode(true));
     card.querySelector('strong')!.prepend(folder);
     pathLine(card.querySelector('small')!, cwd, 'Copy project path');
     const repo = element('div', '', 'settings-actions');

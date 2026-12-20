@@ -2,6 +2,9 @@ import { randomBytes } from 'node:crypto';
 import type { Uri } from 'vscode';
 
 const icons = {
+  split: 'M2 2h12v12H2zM2 8h12',
+  maximize: 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4',
+  restore: 'M6 2v4H2m12 0h-4V2m0 12v-4h4M2 10h4v4',
   copy: 'M6 6h8v8H6zM10 4V2H2v8h2',
   brand: 'M6 8V5a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v3l-1 3-2-2h-2M1 14l1-2V9a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H4Z',
   outline: 'M2 3h1m3 0h8M2 8h1m3 0h6M2 13h1m3 0h8',
@@ -26,6 +29,7 @@ const icons = {
   diff: 'M4 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM6 6h4m-2-2v4m-2 3h4',
   chat: 'M3 3.5h10v7H7L3 13V3.5Z',
   folder: 'M2.5 5h4L8 3.5h5.5v9h-11Z',
+  queue: 'M2 3h12M2 7h8M2 11h4m5-2v6m-3-3h6',
   send: 'M8 12.5v-9m-3.5 3.5L8 3.5l3.5 3.5',
   stop: 'M4.5 4.5h7v7h-7Z',
   down: 'M8 3v9m-3.5-3.5L8 12l3.5-3.5',
@@ -37,10 +41,10 @@ const icons = {
 } as const;
 
 function icon(name: keyof typeof icons) {
-  return `<svg class="icon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
+  return `<svg class="icon" width="16" height="16" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
 }
 
-export function render(script: Uri, stylesheet: Uri, cspSource: string): string {
+export function render(script: Uri, cspSource: string): string {
   const nonce = randomBytes(18).toString('base64');
   return `<!doctype html>
 <html lang="en">
@@ -49,17 +53,23 @@ export function render(script: Uri, stylesheet: Uri, cspSource: string): string 
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${cspSource}; img-src data:">
   <title>Freehand</title>
-  <link rel="stylesheet" href="${stylesheet}">
 </head>
 <body>
+  <div id="workspace"></div>
+  <template id="pane-template">
+  <div class="pane-shell">
   <header class="topbar" hidden>
+    <button class="icon-button pane-control" id="pane-collapse" title="Collapse pane" aria-label="Collapse pane">${icon('chevron')}</button>
     <button id="sessions-button" type="button" class="icon-button" aria-label="Sessions" title="Back to sessions" hidden>${icon('back')}</button>
     <span id="brand">${icon('brand')}</span>
     <div class="topbar-title">
+      <span id="opening-chat" role="status" hidden>Opening chat…</span>
       <h1 id="session-title">Sessions</h1>
       <p id="session-project" hidden>${icon('folder')}<span id="project-name"></span><span id="branch"></span><span id="environment"></span></p>
     </div>
+    <span id="pane-activity" role="status"></span>
     <div class="toolbar">
+      <button id="pane-split" class="icon-button" aria-label="Open chat below" title="Open chat below" popovertarget="split-menu">${icon('split')}</button>
       <button id="settings" type="button" class="icon-button" aria-label="Freehand settings" title="Freehand settings and activity">${icon('settings')}</button>
       <button id="outline" class="icon-button" aria-label="Session outline" title="Session outline" hidden>${icon('outline')}</button>
       <button id="overflow" class="icon-button" aria-label="More actions" title="More actions" popovertarget="more-menu">•••</button>
@@ -71,8 +81,18 @@ export function render(script: Uri, stylesheet: Uri, cspSource: string): string 
         <button id="new-project" type="button" class="icon-button" aria-label="Choose project for new chat" title="Choose project for new chat" popovertarget="project-card">${icon('chevron')}</button>
       </div>
     </div>
+    <button class="icon-button pane-control" id="pane-maximize" title="Maximize pane" aria-label="Maximize pane">${icon('maximize')}${icon('restore')}</button>
+    <button class="icon-button pane-control" id="pane-close" title="Close pane without stopping the chat" aria-label="Close pane">${icon('close')}</button>
   </header>
+  <div id="split-menu" popover="auto">
+    <button class="choice" id="split-existing">${icon('chat')}Open existing chat below</button>
+    <button class="choice" id="split-new">${icon('plus')}New chat below</button>
+  </div>
   <div id="more-menu" popover="auto">
+    <button class="choice compact-action" data-for="settings">Settings</button>
+    <button class="choice compact-action" data-for="outline">Session outline</button>
+    <button class="choice compact-action" data-for="new">New chat</button>
+    <button class="choice compact-action" data-for="new-project">Choose project…</button>
     <button class="choice" data-for="refresh">Refresh</button>
     <button class="choice" data-for="usage">ChatGPT Usage</button>
     <button class="choice" data-for="changes">Review changes</button>
@@ -200,7 +220,7 @@ export function render(script: Uri, stylesheet: Uri, cspSource: string): string 
             <button id="model" type="button" class="option" title="Choose model and reasoning effort" aria-haspopup="dialog" aria-expanded="false" popovertarget="model-card">${icon('model')}<span id="active-model">Model</span><span id="active-effort"></span>${icon('chevron')}</button>
           </div>
           <button id="context" type="button" class="option" popovertarget="context-card" aria-label="Context" title="Context"><span class="ring"></span><span id="context-value"></span></button>
-          <button id="queue-send" type="button" class="option" title="Queue follow-up (Ctrl+Enter)" hidden>Queue</button>
+          <button id="queue-send" type="button" class="option" aria-label="Queue" title="Queue follow-up (Ctrl+Enter)" hidden>${icon('queue')}<span>Queue</span></button>
           <button id="stop" type="button" class="icon-button stop-button" aria-label="Stop" title="Stop" hidden>${icon('stop')}</button>
           <button id="send" class="primary icon-button send-button" type="submit" aria-label="Send" title="Send (Enter)" disabled>${icon('send')}</button>
         </div>
@@ -227,6 +247,8 @@ export function render(script: Uri, stylesheet: Uri, cspSource: string): string 
   <template id="search-icon">${icon('search')}</template>
   <template id="edit-icon">${icon('edit')}</template>
   <template id="note-icon">${icon('note')}</template>
+  </div>
+  </template>
   <script nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;

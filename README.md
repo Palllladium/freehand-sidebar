@@ -25,6 +25,19 @@ The extension starts the [Freehand](https://github.com/microsoft/FreeHand) backg
 
 Screenshots use fictional projects, example connections and simulated conversations.
 
+## Work in parallel
+
+![Two open conversations and a collapsed running agent](docs/screenshots/workspace.png)
+
+Choose **Open chat below** in the header to open an existing or new conversation in a second or third row. In Sessions, use a chat's **… → Open below** for a specific conversation. Opening a chat already on screen focuses its pane.
+
+- Drag a divider or focus it and press ↑ / ↓. Double-click to balance the rows.
+- Collapse a pane to watch its status, or maximize it to read a long answer. Double-click the title to maximize or restore.
+- **Alt+Shift+↑ / ↓** moves focus between chats. In compact mode, **…** contains the other actions.
+- **×** closes only the pane. **Stop** interrupts the agent. Closing a pane does not delete the chat.
+
+When auto-connecting to the same WSL workspace, VS Code restores the open chats and pane sizes. Independent conversations can still edit the same files: use separate worktrees for conflicting edits.
+
 ## Models
 
 The picker lists the current chat’s models and saved models from other connections. Freehand 0.1.3 may also save a model or effort change as a default. Choosing **↗ New chat** requires confirmation: this makes the other connection the default and starts a blank chat without forwarding history or the draft. The default may change even if chat creation fails. No generation starts from the picker.
@@ -93,6 +106,6 @@ No project checks run by default.
 
 ## Development
 
-Run `npm ci`, `npm run lint` and `npm test`. Press **F5** for an Extension Development Host. Package with `npm run package:vsix`, then run `npm run verify:vsix`. To regenerate the four documentation images, install Chromium with `npx playwright install chromium` and run `npm run screenshots` after compilation. The fixture uses no real accounts or sessions. Run `npm run icon` to regenerate the Marketplace PNG from `media/icon.svg` with Chromium.
+Run `npm ci`, `npm run lint` and `npm test`. Press **F5** for an Extension Development Host. Package with `npm run package:vsix`, then run `npm run verify:vsix`. To regenerate the five documentation images, install Chromium with `npx playwright install chromium` and run `npm run screenshots` after compilation. The fixture uses no real accounts or sessions. Run `npm run icon` to regenerate the Marketplace PNG from `media/icon.svg` with Chromium.
 
 After compilation, `node scripts/check-wsl.cjs` runs integration checks against a temporary Freehand home and Git repository. It expects Freehand installed by uv in the default WSL distribution. Add `--basalt` for local discovery or `--basalt --generate` to also send and interrupt local test requests.

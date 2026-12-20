@@ -1,10 +1,22 @@
-export function setupFind(log: HTMLElement, draft: HTMLTextAreaElement, filter: HTMLInputElement) {
-  const bar = document.getElementById('chat-find')!;
-  const input = document.getElementById('find-text') as HTMLInputElement;
-  const count = document.getElementById('find-count')!;
-  const prev = document.getElementById('find-prev') as HTMLButtonElement;
-  const next = document.getElementById('find-next') as HTMLButtonElement;
+export function setupFind(root: ShadowRoot, log: HTMLElement, draft: HTMLTextAreaElement, filter: HTMLInputElement) {
+  const bar = root.getElementById('chat-find')!;
+  const input = root.getElementById('find-text') as HTMLInputElement;
+  const count = root.getElementById('find-count')!;
+  const prev = root.getElementById('find-prev') as HTMLButtonElement;
+  const next = root.getElementById('find-next') as HTMLButtonElement;
+  // The HighlightRegistry belongs to the whole document, including all shadow roots.
+  const all = CSS.highlights.get('chat-match') ?? new Highlight();
+  const current = CSS.highlights.get('current-match') ?? new Highlight();
+  CSS.highlights.set('chat-match', all);
+  CSS.highlights.set('current-match', current);
+  let selected: Range | undefined;
   let matches: Range[] = [];
+  function resetMatches() {
+    for (const match of matches) all.delete(match);
+    if (selected) current.delete(selected);
+    selected = undefined;
+    matches = [];
+  }
   let index = 0;
   let timer: ReturnType<typeof setTimeout>;
   const observer = new MutationObserver(() => {
@@ -16,10 +28,10 @@ export function setupFind(log: HTMLElement, draft: HTMLTextAreaElement, filter: 
     index = matches.length ? (position + matches.length) % matches.length : 0;
     prev.disabled = next.disabled = !matches.length;
     count.textContent = input.value ? `${matches.length ? index + 1 : 0}/${matches.length}` : '';
-    CSS.highlights.delete('current-match');
-    const range = matches[index];
+    if (selected) current.delete(selected);
+    const range = selected = matches[index];
     if (!range) return;
-    CSS.highlights.set('current-match', new Highlight(range));
+    current.add(range);
     if (scroll) {
       const element = range.startContainer.parentElement!;
       for (let parent: HTMLElement | null = element; parent; parent = parent.parentElement) {
@@ -37,8 +49,7 @@ export function setupFind(log: HTMLElement, draft: HTMLTextAreaElement, filter: 
   }
 
   function refresh(scroll: boolean) {
-    matches = [];
-    const highlight = new Highlight();
+    resetMatches();
     if (input.value) {
       const query = new RegExp(input.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
       const walker = document.createTreeWalker(log, NodeFilter.SHOW_TEXT);
@@ -56,7 +67,7 @@ export function setupFind(log: HTMLElement, draft: HTMLTextAreaElement, filter: 
           range.setStart(nodes[first].node, match.index - nodes[first].start);
           range.setEnd(nodes[last].node, end - nodes[last].start);
           matches.push(range);
-          highlight.add(range);
+          all.add(range);
         }
         text = '';
         nodes = [];
@@ -73,19 +84,16 @@ export function setupFind(log: HTMLElement, draft: HTMLTextAreaElement, filter: 
       }
       collect();
     }
-    CSS.highlights.set('chat-match', highlight);
     select(scroll ? 0 : Math.min(index, matches.length - 1), scroll);
   }
 
-  function close() {
+  function close(focus = true) {
     if (bar.hidden) return;
     bar.hidden = true;
     observer.disconnect();
     clearTimeout(timer);
-    matches = [];
-    CSS.highlights.delete('chat-match');
-    CSS.highlights.delete('current-match');
-    draft.focus({ preventScroll: true });
+    resetMatches();
+    if (focus) draft.focus({ preventScroll: true });
   }
 
   function open() {
@@ -102,7 +110,8 @@ export function setupFind(log: HTMLElement, draft: HTMLTextAreaElement, filter: 
     observer.observe(log, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
   }
 
-  document.addEventListener('keydown', event => {
+  root.addEventListener('keydown', e => {
+    const event = e as KeyboardEvent;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === 'KeyF') {
       event.preventDefault();
       open();
@@ -117,6 +126,6 @@ export function setupFind(log: HTMLElement, draft: HTMLTextAreaElement, filter: 
   });
   prev.addEventListener('click', () => select(index - 1, true));
   next.addEventListener('click', () => select(index + 1, true));
-  document.getElementById('find-close')!.addEventListener('click', close);
+  root.getElementById('find-close')!.addEventListener('click', () => close());
   return { open, close, search(text: string) { input.value = text; open(); } };
 }

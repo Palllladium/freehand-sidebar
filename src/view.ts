@@ -1,3 +1,5 @@
+import { ReadingPosition, readingPosition, restoreReading } from './scroll-position';
+import { workspace, PaneControls, ChatView } from './workspace-view';
 import { setupOutline } from './outline';
 import { contextUsage, modelOptions, projectColor } from './choices';
 import { markdown } from './markdown';
@@ -11,1790 +13,2077 @@ interface SavedView {
   drafts?: [string, string][]; favorites?: string[]; pins?: string[]; expanded?: string[]; sort?: boolean; dock?: boolean;
 }
 declare function acquireVsCodeApi(): {
-  postMessage(message: FreehandRequest): void;
+  postMessage(message: object): void;
   getState(): SavedView | undefined;
   setState(state: SavedView): void;
 };
 
-const host = acquireVsCodeApi();
+const api = acquireVsCodeApi();
 const validateLink = markdown.validateLink;
 markdown.validateLink = href => /^file:/i.test(href) ? !!sourceReference(href, true) : validateLink(href);
-const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const sessions = byId('sessions');
-const statusLine = byId('status');
-const dismissStatus = byId('dismiss-status');
-const log = byId('log');
-const main = document.querySelector('main')!;
-const draft = byId<HTMLTextAreaElement>('draft');
-const send = byId<HTMLButtonElement>('send');
-const queueSend = byId<HTMLButtonElement>('queue-send');
-const stop = byId<HTMLButtonElement>('stop');
-const model = byId<HTMLButtonElement>('model');
-const filter = byId<HTMLInputElement>('filter');
-const find = setupFind(log, draft, filter);
-const usageCard = byId('usage-card');
-const modelCard = byId('model-card');
-const modelFilter = byId<HTMLInputElement>('filter-models');
-const projectCard = byId('project-card');
-const projectButton = byId<HTMLButtonElement>('new-project');
-const sessionMenu = byId('session-menu');
-const latest = byId<HTMLButtonElement>('latest');
-const drafts = new Map<string, string>(host.getState()?.drafts ?? []);
-const favorites = new Set(host.getState()?.favorites ?? []);
+const drafts = new Map<string, string>(api.getState()?.drafts ?? []);
+const favorites = new Set(api.getState()?.favorites ?? []);
 const draftImages = new Map<string, FreehandImage[]>();
 const draftFiles = new Map<string, FreehandFile[]>();
-const expandedGroups = new Set(host.getState()?.expanded ?? []);
-const pins = new Set(host.getState()?.pins ?? []);
-let sortByName = Boolean(host.getState()?.sort);
-let dock = Boolean(host.getState()?.dock);
-const scopeKey = (key: string) => JSON.stringify([state?.scope, key]);
-const outline = setupOutline(log, main, find.search, dock, value => { dock = value; persistDrafts(); });
-let indexPosition = 0;
-let searching = false;
-const chatPositions = new Map<string, number>();
-const projectFilter = byId<HTMLInputElement>('project-filter');
-let profiles: ModelProfile[] = [];
-let profileTime = 0;
-let profileRequest = 0;
-let profileError = '';
-let modelsAt = 0;
-let modelLoading = false;
-let images: FreehandImage[] = [];
-let pendingImages: FreehandImage[] = [];
-let files: FreehandFile[] = [];
-let pendingFiles: FreehandFile[] = [];
-let readingFiles = 0;
-let projectAnchor: HTMLElement = projectButton;
-let projectOptions: FreehandProjectChoice[] | undefined;
-let projectError = '';
-let modelResults: FreehandModels | undefined;
-let modelError = '';
-let slashCommands: FreehandCommand[] | undefined;
-let slashLoading = false;
-let slashDismissed = false;
-let suggestionIndex = 0;
-let archiveMode = false;
-let searchResult: { query: string; results?: FreehandSession[]; error?: string } | undefined;
-let searchTimer: ReturnType<typeof setTimeout> | undefined;
-let filesTimer: ReturnType<typeof setTimeout> | undefined;
-const turns = new Set<number>();
-const collapsedActivity = new Set<string>();
-const copying = new Map<number, HTMLButtonElement>();
-const messageTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-const resetDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-let state: FreehandViewState | undefined;
-let sessionId: string | undefined;
-let lastSessionId: string | undefined;
-let revision = -1;
-let copyId = 0;
-let sending = false;
-let live: { type: 'text' | 'reasoning'; node: HTMLElement; text: string; rendering?: boolean; boundary?: boolean } | undefined;
-let tool: { result: HTMLElement; content: HTMLElement; command: string; output: string } | undefined;
-let activityEntries: HTMLElement[] | undefined;
-let activityKey = 'start';
-let userMessages = 0;
-const sourcePaths = new Map<string, string>();
+const expandedGroups = new Set(api.getState()?.expanded ?? []);
+const pins = new Set(api.getState()?.pins ?? []);
+let sortByName = Boolean(api.getState()?.sort);
+let dock = Boolean(api.getState()?.dock);
+const chatPositions = new Map<string, ReadingPosition>();
 
-function node(tag: string, text?: string, className?: string) {
-  const element = document.createElement(tag);
-  if (text !== undefined) element.textContent = text;
-  if (className) element.className = className;
-  return element;
-}
+// Every pane shares Chromium's main thread. A keypress in any draft takes
+// priority over offscreen Markdown in all panes.
+let typingUntil = 0;
+function prioritizeInput() { typingUntil = performance.now() + 320; }
 
-function templateIcon(id: string) {
-  return byId<HTMLTemplateElement>(id).content.cloneNode(true);
-}
-
-function copyButton(codeText: string, label: string, description: string) {
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.className = 'secondary';
-  if (label) copy.textContent = label;
-  else {
-    copy.classList.add('icon-button');
-    copy.title = description;
-    copy.append(templateIcon('copy-icon'));
-  }
-  copy.setAttribute('aria-label', description);
-  copy.addEventListener('click', () => {
-    if (codeText.length > 1_000_000) { copy.textContent = 'Too large'; return; }
-    const id = ++copyId;
-    copying.set(id, copy);
-    copy.disabled = true;
-    host.postMessage({ type: 'copyCode', id, text: codeText });
-  });
-  copy.dataset.label = label;
-  return copy;
-}
-
-// The most recent idle timeline is already in the hidden chat. Reuse it only for the
-// same connection and identical server events. Live events invalidate the snapshot.
-let rendered: FreehandConversation | undefined;
-let showingSnapshot = false;
-function openListed(id: string) {
-  if (state?.working || showingSnapshot) return;
-  if (!sessionId && rendered?.state.id === id && state?.connected) {
-    showingSnapshot = true;
-    indexPosition = main.scrollTop;
-    byId('session-index').hidden = true;
-    byId('chat').hidden = false;
-    log.inert = true;
-    byId('session-title').textContent = 'Updating · ' + rendered.state.title;
-    main.scrollTop = chatPositions.get(id) ?? main.scrollHeight;
-  }
-  host.postMessage({ type: 'open', id });
-}
-
-// Give the last part of long transcripts the first frame. Earlier messages retain
-// their text and actions, with highlighting/math filled in over subsequent frames.
-const backlog = new Map<HTMLElement, string>();
-let historyFrame = 0;
-function formatHistory(all = false) {
-  cancelAnimationFrame(historyFrame);
-  historyFrame = 0;
-  if (!sessionId) return;
-  const until = performance.now() + 5;
-  for (const [target, text] of backlog) {
-    backlog.delete(target);
-    if (target.isConnected) renderMarkdown(target, text);
-    if (!all && performance.now() >= until) break;
-  }
-  if (backlog.size) historyFrame = requestAnimationFrame(() => formatHistory());
-}
-function formatMessage(target: HTMLElement, text: string, later: boolean) {
-  if (!later) {
-    if (target.firstElementChild) backlog.delete(target.firstElementChild as HTMLElement);
-    return renderMarkdown(target, text);
-  }
-  let slot = target.firstElementChild as HTMLElement | null;
-  if (!slot || !backlog.has(slot)) {
-    slot = node('div');
-    target.append(slot);
-  }
-  slot.textContent = text;
-  backlog.set(slot, text);
-}
-// Heading navigation and find must also work before the background pass completes.
-byId('outline').addEventListener('click', () => formatHistory(true), true);
-document.addEventListener('keydown', event => {
-  if ((event.ctrlKey || event.metaKey) && event.code === 'KeyF') formatHistory(true);
-}, true);
-
-const deferredMarkdown = new Map<HTMLElement, string>();
-document.addEventListener('selectionchange', () => {
-  if (!deferredMarkdown.size || !document.getSelection()?.isCollapsed) return;
-  for (const [target, text] of deferredMarkdown) if (target.isConnected) renderMarkdown(target, text);
-  deferredMarkdown.clear();
-});
-// Limit parallel image traffic, even on a long restored chat. Discard replies for
-// replaced nodes (e.g. a partial streaming message) and for other sessions.
-let imageSeq = 0;
-const imageQueue = new Set<HTMLElement>();
-const imageJobs = new Map<number, HTMLElement>();
-const visibleImages = new IntersectionObserver(entries => {
-  for (const entry of entries) {
-    const item = entry.target as HTMLElement;
-    if (entry.isIntersecting) imageQueue.add(item);
-    else imageQueue.delete(item);
-  }
-  requestImages();
-}, { root: main, rootMargin: '300px' });
-function requestImages() {
-  if (!sessionId) return;
-  for (const item of imageQueue) {
-    if (imageJobs.size >= 2) return;
-    imageQueue.delete(item);
-    visibleImages.unobserve(item);
-    if (!item.isConnected) continue;
-    imageJobs.set(++imageSeq, item);
-    host.postMessage({ type: 'replyImage', id: sessionId, seq: imageSeq, src: item.dataset.file! });
-  }
-}
-function showImage(item: HTMLElement, url?: string) {
-  const label = item.textContent || 'Image';
-  const src = item.dataset.file!;
-  const fallback = () => {
-    const link = node('button', label + ' · Open file', 'source-link');
-    link.title = src;
-    link.onclick = () => host.postMessage({ type: 'openSource', reference: src });
-    item.replaceChildren(link);
-  };
-  if (!url) return fallback();
-  const image = new Image();
-  image.alt = label;
-  image.decoding = 'async';
-  image.onerror = fallback;
-  image.src = url;
-  const button = node('button', '', 'zoom-image');
-  button.title = 'View · ' + label;
-  button.onclick = () => {
-    const dialog = byId<HTMLDialogElement>('image-preview');
-    const preview = dialog.querySelector('img')!;
-    preview.src = url; preview.alt = label;
-    dialog.showModal();
-  };
-  button.append(image);
-  item.replaceChildren(button);
-}
-function renderMarkdown(target: HTMLElement, text: string) {
-  const previous = [...target.querySelectorAll('.foldable,.code-block')];
-  const selection = document.getSelection();
-  if (selection && !selection.isCollapsed && target.contains(selection.anchorNode)) {
-    // Keep the selected text stable; flush even when the stream stops before the next chunk.
-    deferredMarkdown.set(target, text);
-    return;
-  }
-  deferredMarkdown.delete(target);
-  const pictures = new Map<string, HTMLElement>();
-  for (const item of target.querySelectorAll<HTMLElement>('.inline-image')) {
-    visibleImages.unobserve(item);
-    imageQueue.delete(item);
-    if (item.querySelector('img')) pictures.set(item.dataset.file!, item);
-  }
-  target.innerHTML = markdown.render(text);
-  for (const item of target.querySelectorAll<HTMLElement>('.inline-image')) {
-    const old = pictures.get(item.dataset.file!);
-    if (old) { item.replaceWith(old); pictures.delete(item.dataset.file!); }
-    else visibleImages.observe(item);
-  }
-  for (const list of target.querySelectorAll<HTMLElement>(':scope > ul, :scope > ol, .table-wrap')) {
-    const count = list.matches('.table-wrap') ? list.querySelector('tbody')?.childElementCount : list.childElementCount;
-    if (!count || count < 8 || list.previousElementSibling?.classList.contains('alert') || list.querySelector('.alert')) continue;
-    list.classList.add('foldable', 'folded');
-    const more = node('button', `Show ${count - 5} more`, 'secondary expand-items');
-    more.onclick = () => list.classList.remove('folded');
-    list.after(more);
-  }
-  for (const block of target.querySelectorAll('.katex-block')) {
-    const source = block.querySelector('annotation')?.textContent;
-    if (!source) continue;
-    const wrap = node('span', undefined, 'formula');
-    const copy = copyButton(source, 'TeX', 'Copy LaTeX');
-    copy.title = 'Copy LaTeX';
-    block.replaceWith(wrap);
-    wrap.append(block, copy);
-  }
-  for (const pre of target.querySelectorAll('pre')) {
-    const code = pre.querySelector('code');
-    if (!code) continue;
-    const label = [...code.classList].find(name => name.startsWith('language-'))?.slice(9) || 'Code';
-    const block = node('div', undefined, 'code-block');
-    const bar = node('div', undefined, 'code-bar');
-    const copy = copyButton(code.textContent ?? '', 'Copy', 'Copy code');
-    const wrap = node('button', 'Wrap', 'secondary');
-    wrap.setAttribute('aria-pressed', 'false');
-    wrap.onclick = () => wrap.setAttribute('aria-pressed', String(block.classList.toggle('wrapped')));
-    bar.append(node('span', label), wrap, copy);
-    pre.replaceWith(block);
-    block.append(bar, pre);
-  }
-  target.querySelectorAll('.foldable,.code-block').forEach((item, index) => {
-    const prev = previous[index];
-    if (prev?.matches('.foldable:not(.folded)')) item.classList.remove('folded');
-    if (prev?.matches('.wrapped')) item.querySelector('button')?.click();
-  });
-  outline.changed();
-  for (const element of target.querySelectorAll('a[href], :not(pre) > code')) {
-    const href = element.getAttribute('href');
-    const reference = href ?? element.textContent ?? '';
-    const file = sourceReference(reference, href !== null);
-    if (!file) continue;
-    const label = element.textContent || file.path;
-    const button = node('button', label, 'source-link');
-    if (href && label !== file.path && label !== reference && file.path.includes('/')) {
-      button.append(node('span', ` · ${file.path}`, 'source-path'));
-    }
-    button.setAttribute('type', 'button');
-    button.dataset.sourceReference = reference;
-    button.title = sourcePaths.get(reference) ?? file.path;
-    button.addEventListener('click', () => host.postMessage({ type: 'openSource', reference }));
-    element.replaceWith(button);
-  }
-}
-
-for (const [id, type] of [
-  ['sessions-button', 'sessions'], ['new', 'new'], ['refresh', 'refresh'], ['reconnect', 'reconnect'],
-  ['retry-stream', 'reconnect'], ['manual', 'manual'], ['stop', 'stop'], ['changes', 'changes'],
-] as const) {
-  byId(id).addEventListener('click', () => host.postMessage({ type }));
-}
-dismissStatus.addEventListener('click', () => {
-  if (state?.statusKind === 'warning') host.postMessage({ type: 'dismissStatus', status: state.status });
-  draft.focus({ preventScroll: true });
-});
-const preferences = setupSettings({
-  postMessage: message => host.postMessage(message), current: () => state,
-  copy: (text, description) => copyButton(text, '', description),
-  skillsChanged: () => { slashCommands = undefined; },
-  showBranch: (id, branch) => { if (id === sessionId) byId('branch').textContent = branch; },
-});
-byId('settings').addEventListener('click', () => preferences.open());
-for (const item of document.querySelectorAll<HTMLButtonElement>('[data-for]')) {
-  item.onclick = () => {
-    byId('more-menu').hidePopover();
-    const id = item.dataset.for!;
-    if (id === 'usage') usageCard.showPopover();
-    else byId(id).click();
-  };
-}
-byId('manage-connections').addEventListener('click', () => {
-  modelCard.hidePopover();
-  preferences.open('connections');
-});
-usageCard.addEventListener('toggle', () => {
-  const open = usageCard.matches(':popover-open');
-  byId('usage').setAttribute('aria-expanded', String(open));
-  if (open) host.postMessage({ type: 'usage' });
-});
-byId('usage-refresh').addEventListener('click', () => host.postMessage({ type: 'usage', fresh: true }));
-
-const contextCard = byId('context-card');
-let breakdownRequest = 0;
-function loadBreakdown() {
-  const id = sessionId;
-  const ticket = ++breakdownRequest;
-  if (!id || !contextCard.matches(':popover-open')) return;
-  const list = byId('breakdown');
-  list.textContent = 'Reading context…';
-  const labels = { messages: 'Messages', results: 'Tool results', calls: 'Tool calls', other: 'Other items' };
-  void preferences.request<Record<keyof typeof labels, number>>({ action: 'context', id }).then(totals => {
-    if (ticket !== breakdownRequest || sessionId !== id) return;
-    list.replaceChildren(node('strong', 'Token breakdown · Estimated'));
-    for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
-      if (!totals[key]) continue;
-      const row = node('div', undefined, 'usage-line');
-      row.append(node('span', labels[key]), node('strong', totals[key].toLocaleString()));
-      list.append(row);
-    }
-    list.append(node('p', list.childElementCount === 1 ? 'No context estimates yet.' :
-      'Based on transcript length.', 'usage-caption'));
-  }, () => { if (ticket === breakdownRequest) list.textContent = 'Token breakdown unavailable. Reopen to retry.'; });
-}
-contextCard.addEventListener('toggle', loadBreakdown);
-
-function placePicker(card: HTMLElement, trigger: HTMLElement, above: boolean) {
-  if (!card.matches(':popover-open')) return;
-  const { left, top, bottom } = trigger.getBoundingClientRect();
-  const width = card.getBoundingClientRect().width;
-  const edge = Math.max(8, Math.min(window.innerHeight - 355, above ? window.innerHeight - top + 6 : bottom + 6));
-  card.style.setProperty('--picker-left', `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`);
-  card.style.setProperty('--picker-edge', `${edge}px`);
-  card.style.setProperty('--picker-height', `${Math.max(40, Math.min(620, window.innerHeight - edge - 8))}px`);
-}
-
-function positionPickers() {
-  placePicker(modelCard, model, true);
-  placePicker(projectCard, projectAnchor, false);
-}
-let pickerFrame = 0;
-function reposition() {
-  if (!pickerFrame && (modelCard.matches(':popover-open') || projectCard.matches(':popover-open')))
-    pickerFrame = requestAnimationFrame(() => { pickerFrame = 0; positionPickers(); });
-}
-window.addEventListener('resize', reposition);
-new ResizeObserver(reposition).observe(byId('composer'));
-
-function effortLabel(effort: string) {
-  return effort === 'xhigh' ? 'Extra high' : effort.charAt(0).toUpperCase() + effort.slice(1);
-}
-
-function modelLabel(id: string) {
-  return id.split('-').map((part, index) => !index && part === 'gpt' ? 'GPT' :
-    part.charAt(0).toUpperCase() + part.slice(1)).join(id.startsWith('gpt-') ? ' ' : '-').replace(/^GPT /, 'GPT-');
-}
-
+// Keep the in-memory draft current, but avoid serializing all drafts to the
+// extension host on every keystroke. Flush before leaving the field or page.
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
 function persistDrafts() {
-  host.setState({ drafts: [...drafts].slice(-30), favorites: [...favorites], pins: [...pins], expanded: [...expandedGroups], sort: sortByName, dock });
+  clearTimeout(draftTimer);
+  draftTimer = undefined;
+  api.setState({ drafts: [...drafts].slice(-30), favorites: [...favorites], pins: [...pins], expanded: [...expandedGroups], sort: sortByName, dock });
 }
+function flushDrafts() { if (draftTimer !== undefined) persistDrafts(); }
+window.addEventListener('pagehide', flushDrafts);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushDrafts(); });
 
-function loadModels() {
-  if (!sessionId || !state?.connected) return;
-  if (!modelLoading && Date.now() - modelsAt > 60000) {
-    modelLoading = true;
-    host.postMessage({ type: 'models' });
+function mount(controls: PaneControls): ChatView {
+  const { root, signal } = controls;
+  const shell = root.querySelector<HTMLElement>('.pane-shell')!;
+  const host = { postMessage: (message: FreehandRequest) => controls.post(message, sessionId) };
+  let paused = false;
+  let canSplit = true;
+  let pendingHistory = false;
+  let pendingEvents: FreehandEvent[] = [];
+  let unread = false;
+  const byId = <T extends HTMLElement = HTMLElement>(id: string) => root.getElementById(id) as T;
+  const sessions = byId('sessions');
+  const statusLine = byId('status');
+  const dismissStatus = byId('dismiss-status');
+  const log = byId('log');
+  const main = root.querySelector('main')!;
+  const draft = byId<HTMLTextAreaElement>('draft');
+  const send = byId<HTMLButtonElement>('send');
+  const queueSend = byId<HTMLButtonElement>('queue-send');
+  const stop = byId<HTMLButtonElement>('stop');
+  const model = byId<HTMLButtonElement>('model');
+  const filter = byId<HTMLInputElement>('filter');
+  const find = setupFind(root, log, draft, filter);
+  const usageCard = byId('usage-card');
+  const modelCard = byId('model-card');
+  const modelFilter = byId<HTMLInputElement>('filter-models');
+  const projectCard = byId('project-card');
+  const projectButton = byId<HTMLButtonElement>('new-project');
+  const sessionMenu = byId('session-menu');
+  const latest = byId<HTMLButtonElement>('latest');
+  const scopeKey = (key: string) => JSON.stringify([state?.scope, key]);
+  const outline = setupOutline(root, signal, log, main, find.search, dock, value => { dock = value; persistDrafts(); });
+  let indexPosition = 0;
+  let searching = false;
+
+  const projectFilter = byId<HTMLInputElement>('project-filter');
+  let profiles: ModelProfile[] = [];
+  let profileTime = 0;
+  let profileRequest = 0;
+  let profileError = '';
+  let modelsAt = 0;
+  let modelLoading = false;
+  let images: FreehandImage[] = [];
+  let pendingImages: FreehandImage[] = [];
+  let files: FreehandFile[] = [];
+  let pendingFiles: FreehandFile[] = [];
+  let readingFiles = 0;
+  let projectAnchor: HTMLElement = projectButton;
+  let projectOptions: FreehandProjectChoice[] | undefined;
+  let projectError = '';
+  let modelResults: FreehandModels | undefined;
+  let modelError = '';
+  let slashCommands: FreehandCommand[] | undefined;
+  let slashLoading = false;
+  let slashDismissed = false;
+  let suggestionIndex = 0;
+  let archiveMode = false;
+  let searchResult: { query: string; results?: FreehandSession[]; error?: string } | undefined;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let filesTimer: ReturnType<typeof setTimeout> | undefined;
+  const turns = new Set<number>();
+  const collapsedActivity = new Set<string>();
+  const copying = new Map<number, HTMLButtonElement>();
+  const messageTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+  const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  const resetDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  let state: FreehandViewState | undefined;
+  let sessionId: string | undefined;
+  let lastSessionId: string | undefined;
+  let revision = -1;
+  let copyId = 0;
+  let sending = false;
+  let live: { type: 'text' | 'reasoning'; node: HTMLElement; text: string; rendering?: boolean; boundary?: boolean } | undefined;
+  let tool: { result: HTMLElement; content: HTMLElement; command: string; output: string } | undefined;
+  let activityEntries: HTMLElement[] | undefined;
+  let activityKey = 'start';
+  let userMessages = 0;
+  const sourcePaths = new Map<string, string>();
+
+  function node(tag: string, text?: string, className?: string) {
+    const element = document.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    if (className) element.className = className;
+    return element;
   }
-  if (Date.now() - profileTime < 60000) return;
-  profileTime = Date.now();
-  const request = ++profileRequest;
-  void preferences.request<ModelProfile[]>({ action: 'connections' }).then(items => {
-    if (request !== profileRequest) return;
-    profiles = items;
-    profileError = '';
-  }, () => {
-    if (request !== profileRequest) return;
-    profileTime = 0;
-    profileError = 'Could not refresh saved connections.';
-  }).finally(() => { if (modelCard.matches(':popover-open')) renderModels(); });
-}
-modelCard.addEventListener('toggle', () => {
-  const open = modelCard.matches(':popover-open');
-  model.setAttribute('aria-expanded', String(open));
-  if (!open) return;
-  modelFilter.value = '';
-  loadModels();
-  renderModels();
-  positionPickers();
-  modelFilter.focus();
-});
-modelFilter.addEventListener('input', renderModels);
-modelFilter.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.isComposing && modelFilter.value.trim()) {
-    byId('model-list').querySelector<HTMLButtonElement>('button')?.click();
+
+  function templateIcon(id: string) {
+    return byId<HTMLTemplateElement>(id).content.cloneNode(true);
   }
-});
-function renderModels() {
-  const list = byId('model-list');
-  list.replaceChildren();
-  const query = modelFilter.value.trim().toLowerCase();
-  const session = state?.conversation?.state;
-  if (!session) return;
-  byId('model-scope').textContent = `Current: ${session.model}. Model and effort may also set defaults for this connection.`;
-  const choices = modelOptions(session, modelResults?.models ?? [], profiles);
-  for (const option of choices) {
-    if (!option.other && favorites.delete(option.id)) { favorites.add(option.key); persistDrafts(); }
-  }
-  const matches = choices.filter(item => `${item.id} ${modelLabel(item.id)} ${item.label}`.toLowerCase().includes(query));
-  for (const starred of [true, false]) {
-    const group = matches.filter(item => favorites.has(item.key) === starred);
-    if (!group.length) continue;
-    list.append(node('p', starred ? 'Favorites' : 'Other models', 'picker-label'));
-    for (const { id, key, label, connection, other, context, local } of group) {
-      const row = node('div', undefined, 'picker-row');
-      const choice = document.createElement('button');
-      choice.type = 'button';
-      choice.className = 'choice picker-item';
-      choice.append(templateIcon(local ? 'terminal-icon' : 'model-icon'), node('span', modelLabel(id)));
-      if (other) {
-        choice.append(node('small', '↗ New chat', 'new-chat-tag'));
-        choice.setAttribute('aria-label', `${modelLabel(id)} · ${label} · New chat`);
-      }
-      choice.title = [id, label, context && `${context.toLocaleString()} tokens`, other && 'Changes default · starts a blank chat'].filter(Boolean).join(' · ');
-      const current = !other && session.model === id;
-      choice.disabled = Boolean(state?.working || session.busy || session.elsewhere || (!other && !current && !modelResults?.models.includes(id)));
-      if (current) {
-        choice.setAttribute('aria-current', 'true');
-        choice.append(node('span', '✓', 'check'));
-      }
-      choice.addEventListener('click', () => {
-        modelCard.hidePopover();
-        if (other) host.postMessage({ type: 'newModel', session: session.id, connection, model: id });
-        else if (!current) host.postMessage({ type: 'configure', session: session.id, key: 'model', value: id });
-      });
-      const star = document.createElement('button');
-      star.type = 'button';
-      star.className = 'icon-button';
-      star.textContent = starred ? '★' : '☆';
-      star.setAttribute('aria-label', `Favorite ${modelLabel(id)} · ${label}`);
-      star.setAttribute('aria-pressed', String(starred));
-      star.addEventListener('click', () => {
-        if (starred) favorites.delete(key);
-        else favorites.add(key);
-        persistDrafts();
-        renderModels();
-        modelFilter.focus();
-      });
-      row.append(choice, star);
-      list.append(row);
+
+  function copyButton(codeText: string, label: string, description: string) {
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'secondary';
+    if (label) copy.textContent = label;
+    else {
+      copy.classList.add('icon-button');
+      copy.title = description;
+      copy.append(templateIcon('copy-icon'));
     }
+    copy.setAttribute('aria-label', description);
+    copy.addEventListener('click', () => {
+      if (codeText.length > 1_000_000) { copy.textContent = 'Too large'; return; }
+      const id = ++copyId;
+      copying.set(id, copy);
+      copy.disabled = true;
+      host.postMessage({ type: 'copyCode', id, text: codeText });
+    });
+    copy.dataset.label = label;
+    return copy;
   }
-  if (modelLoading || modelError || profileError) list.append(node('p', [modelLoading ? 'Refreshing models…' : modelError, profileError].filter(Boolean).join(' '), 'usage-caption'));
-  if (!list.childElementCount) list.append(node('p', 'No matching models.', 'usage-caption'));
-  renderEffort();
-}
 
-function renderEffort() {
-  const session = state?.conversation?.state;
-  const labels = session?.efforts ?? [];
-  byId('effort-box').hidden = !labels.length;
-  const list = byId('effort');
-  list.replaceChildren();
-  for (const value of labels) {
-    const choice = document.createElement('button');
-    choice.type = 'button';
-    choice.className = 'choice';
-    choice.textContent = effortLabel(value);
-    choice.disabled = Boolean(state?.working || session?.busy || session?.elsewhere);
-    choice.setAttribute('aria-pressed', String(value === session?.reasoning_effort));
-    choice.addEventListener('click', () => host.postMessage({ type: 'configure', session: session!.id, key: 'reasoning_effort', value }));
-    list.append(choice);
+  // The most recent idle timeline is already in the hidden chat. Reuse it only for the
+  // same connection and identical server events. Live events invalidate the snapshot.
+  let rendered: FreehandConversation | undefined;
+  let showingSnapshot = false;
+  const openingChat = byId('opening-chat');
+  let queuedOpen: string | undefined;
+  function openListed(id: string, button: HTMLElement) {
+    if (!openingChat.hidden || controls.focusSession(id)) return;
+    openingChat.hidden = false;
+    main.setAttribute('aria-busy', 'true');
+    button.setAttribute('aria-busy', 'true');
+    // Back to Sessions can display cached rows while the overview refreshes.
+    // Wait for that request to finish rather than dropping the click.
+    if (state?.working) { queuedOpen = id; return; }
+    requestChat(id);
   }
-}
-
-function pinButton(path: string, render: () => void) {
-  const key = scopeKey(path);
-  const pin = node('button', '', 'icon-button pin');
-  pin.title = pins.has(key) ? 'Unpin project' : 'Pin project in Work in';
-  pin.setAttribute('aria-label', pin.title);
-  pin.setAttribute('aria-pressed', String(pins.has(key)));
-  pin.append(templateIcon('pin-icon'));
-  pin.onclick = () => {
-    if (!pins.delete(key)) pins.add(key);
-    persistDrafts(); render();
-  };
-  return pin;
-}
-function renderProjects() {
-  const list = byId('project-list');
-  list.replaceChildren();
-  if (!projectOptions) { list.append(node('p', projectError || 'Loading projects…', 'usage-caption')); return; }
-  const query = projectFilter.value.trim().toLowerCase();
-  const projects = projectOptions.filter(p => `${p.label} ${p.detail}`.toLowerCase().includes(query));
-  const section = (p: FreehandProjectChoice) => !p.path ? 0 : pins.has(scopeKey(p.path)) ? 1 : 2;
-  let last = 0;
-  for (const project of projects.sort((a, b) => section(a) - section(b))) {
-    if (last !== section(project)) {
-      last = section(project);
-      list.append(node('p', last === 1 ? 'Pinned' : 'Recent projects', 'picker-label'));
+  function requestChat(id: string) {
+    if (!sessionId && rendered?.state.id === id && state?.connected) {
+      showingSnapshot = true;
+      indexPosition = main.scrollTop;
+      byId('session-index').hidden = true;
+      byId('chat').hidden = false;
+      log.inert = true;
+      byId('session-title').textContent = 'Updating · ' + rendered.state.title;
+      if (chatPositions.has(id)) restoreReading(main, log, chatPositions.get(id)); else scrollToEnd();
     }
-    const row = node('div', '', 'picker-row');
-    const choice = document.createElement('button');
-    choice.className = 'choice picker-item';
-    const label = node('span', project.label);
-    const detail = project.path ? project.detail.replace(/[\\/][^\\/]+$/, '') : 'Start in its own folder';
-    label.append(node('small', detail.length > 36 ? detail.slice(0, 9) + '…' + detail.slice(-26) : detail));
-    choice.title = project.detail;
-    choice.setAttribute('aria-label', `${project.label} ${project.detail}`);
-    const icon = node('i', '', projectColor(project.path ?? ''));
-    icon.append(templateIcon(project.path ? 'folder-icon' : 'chat-icon'));
-    choice.append(icon, label);
-    if (project.current) choice.setAttribute('aria-current', 'true');
-    if (project.path && state?.environment) choice.append(node('small', state.environment, 'env'));
-    choice.onclick = () => { projectCard.hidePopover(); host.postMessage({ type: 'new', project: project.id }); };
-    row.append(choice);
-    if (project.path) row.append(pinButton(project.path, renderProjects));
-    list.append(row);
+    host.postMessage({ type: 'open', id });
   }
-  if (!projects.length) list.append(node('p', 'No matching projects.'));
-}
-projectFilter.oninput = renderProjects;
-projectCard.addEventListener('toggle', () => {
-  if (projectCard.matches(':popover-open')) { projectFilter.value = ''; renderProjects(); projectFilter.focus(); }
-});
-byId('choose-folder').onclick = () => { projectCard.hidePopover(); host.postMessage({ type: 'new', project: 'browse' }); };
-for (const menu of [projectCard, modelCard]) menu.addEventListener('keydown', event => {
-  if (event.isComposing || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-  const rows = [...menu.querySelectorAll<HTMLButtonElement>('.picker-item:not(:disabled)')];
-  if (!rows.length) return;
-  let index = rows.indexOf(document.activeElement as HTMLButtonElement);
-  if (index < 0 && event.key === 'ArrowUp') index = 0;
-  event.preventDefault();
-  rows[(index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]?.focus();
-});
-projectFilter.onkeydown = event => {
-  if (!event.isComposing && event.key === 'Enter') projectCard.querySelector<HTMLButtonElement>('.picker-item')?.click();
-};
 
-projectButton.addEventListener('click', event => {
-  event.preventDefault();
-  if (projectCard.matches(':popover-open')) { projectCard.hidePopover(); return; }
-  projectAnchor = projectButton;
-  projectOptions = undefined;
-  projectError = '';
-  renderProjects();
-  projectCard.showPopover();
-  positionPickers();
-  host.postMessage({ type: 'projects' });
-});
-
-function querySessions() {
-  clearTimeout(searchTimer);
-  searchResult = undefined;
-  const query = filter.value.trim();
-  if (!searching) indexPosition = main.scrollTop;
-  searching = Boolean(archiveMode || query);
-  if (archiveMode || query) searchTimer = setTimeout(() => host.postMessage({ type: 'search', query }), 180);
-  renderSessions(state?.overview);
-  main.scrollTop = searching ? 0 : indexPosition;
-}
-filter.addEventListener('input', querySessions);
-byId('archive').addEventListener('click', () => {
-  archiveMode = !archiveMode;
-  byId('archive').setAttribute('aria-pressed', String(archiveMode));
-  filter.placeholder = archiveMode ? 'Search archive' : 'Search sessions or projects';
-  querySessions();
-});
-filter.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.isComposing && filter.value.trim()) {
-    sessions.querySelector<HTMLButtonElement>('.session')?.click();
+  // Give the last part of long transcripts the first frame. Earlier messages retain
+  // their text and actions, with highlighting/math filled in over subsequent frames.
+  const backlog = new Map<HTMLElement, string>();
+  let historyIdle = 0;
+  let historyTimer: ReturnType<typeof setTimeout> | undefined;
+  function cancelHistory() {
+    cancelIdleCallback(historyIdle);
+    historyIdle = 0;
+    clearTimeout(historyTimer);
+    historyTimer = undefined;
   }
-});
-
-function sessionItem(row: FreehandSession, search: boolean) {
-  const title = row.title || row.id;
-  const item = node('li');
-  const button = node('button', undefined, 'session');
-  button.setAttribute('type', 'button');
-  button.setAttribute('aria-label', title + (row.busy ? ' (running)' : ''));
-  if (row.id === lastSessionId) button.setAttribute('aria-current', 'true');
-  button.title = title;
-  const details = node('span', undefined, 'session-result');
-  details.append(node('span', title, 'session-name'));
-  if (search) {
-    const info = [row.project, row.archived ? 'Archived' : '', row.line].filter(Boolean).join(' · ');
-    if (info) details.append(node('small', info));
-  }
-  button.append(templateIcon('chat-icon'), details);
-  if (row.busy) {
-    const indicator = node('span', undefined, 'running');
-    indicator.title = 'Running';
-    button.append(indicator);
-  } else if (row.updated && row.updated > 0) {
-    const date = new Date(row.updated * 1000);
-    if (Number.isFinite(date.getTime())) {
-      const time = document.createElement('time');
-      time.textContent = date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : shortDate.format(date);
-      time.dateTime = date.toISOString();
-      time.className = 'session-time';
-      button.append(time);
-    }
-  }
-  button.addEventListener('click', () => openListed(row.id));
-  const more = document.createElement('button');
-  more.type = 'button';
-  more.className = 'icon-button session-more';
-  more.textContent = '···';
-  more.setAttribute('aria-label', `Actions for ${title}`);
-  more.addEventListener('click', () => {
-    byId('session-menu-title').textContent = title;
-    const actions = byId('session-actions');
-    actions.replaceChildren();
-    const options: [string, FreehandRequest][] = [
-      ['Export Markdown', { type: 'export', id: row.id, format: 'md' }],
-      ['Export HTML', { type: 'export', id: row.id, format: 'html' }],
-      ['Move to trash', { type: 'trash', id: row.id }],
-      ['Rename', { type: 'rename', id: row.id }],
-      [row.pinned ? 'Unpin' : 'Pin', { type: 'pin', id: row.id, pinned: !row.pinned }],
-      [row.archived ? 'Restore from archive' : 'Archive', { type: 'archive', id: row.id, archived: !row.archived }],
-    ];
-    for (const [label, request] of options) {
-      const action = node('button', label, 'choice');
-      action.addEventListener('click', () => { sessionMenu.hidePopover(); host.postMessage(request); });
-      actions.append(action);
-    }
-    sessionMenu.showPopover();
-    actions.querySelector('button')?.focus();
-  });
-  item.append(button, more);
-  return item;
-}
-
-function renderSessions(overview?: FreehandOverview) {
-  sessions.replaceChildren();
-  if (!overview) return;
-  const search = filter.value.trim();
-  if (archiveMode || search) {
-    const found = searchResult?.query === search ? searchResult : undefined;
-    const key = search.toLowerCase();
-    const local = archiveMode ? [] : overview.groups.flatMap(group => group.sessions.filter(row =>
-      `${group.name} ${group.path ?? ''} ${row.title}`.toLowerCase().includes(key)).map(row => ({ ...row, project: group.path || group.name })));
-    const rows = [...local, ...found?.results?.filter(row => archiveMode ? row.archived : !local.some(hit => hit.id === row.id)) ?? []];
-    if (!found && !rows.length) { sessions.append(node('p', 'Searching Freehand…', 'empty-filter')); return; }
-    if (!rows?.length) {
-      sessions.append(node('p', found?.error || (archiveMode ? 'No archived sessions found.' : 'No matching sessions.'), 'empty-filter'));
+  function scheduleHistory() {
+    if (!backlog.size || historyIdle || historyTimer !== undefined || !sessionId || paused || signal.aborted) return;
+    const delay = typingUntil - performance.now();
+    if (delay > 0) {
+      historyTimer = setTimeout(() => { historyTimer = undefined; scheduleHistory(); }, Math.ceil(delay));
       return;
     }
-    const list = node('ul', undefined, 'sessions');
-    for (const row of rows) list.append(sessionItem(row, true));
-    sessions.append(node('h2', archiveMode ? 'Archived sessions' : 'Search results', 'group-title'), list);
-    return;
+    historyIdle = requestIdleCallback(deadline => {
+      historyIdle = 0;
+      if (performance.now() < typingUntil) scheduleHistory();
+      else formatHistory(deadline);
+    }, { timeout: 250 });
   }
-  if (!overview.groups.length && !overview.projects?.length) {
-    const empty = node('div', undefined, 'empty');
-    const mark = node('div', undefined, 'empty-icon');
-    mark.append(templateIcon('chat-icon'));
-    const newChat = document.createElement('button');
-    newChat.type = 'button';
-    newChat.className = 'secondary';
-    newChat.textContent = 'Start a chat';
-    newChat.addEventListener('click', () => host.postMessage({ type: 'new' }));
-    empty.append(mark, node('h2', 'No recent sessions'), newChat);
-    sessions.append(empty);
-    return;
-  }
-  const recent = overview.groups.filter(group => !group.missing).flatMap(group => group.sessions.map(row => ({ row, group })))
-    .reduce<{ row: FreehandSession; group: FreehandOverview['groups'][number] } | undefined>((latestRow, entry) =>
-      !latestRow || (entry.row.activityAt ?? entry.row.updated ?? 0) > (latestRow.row.activityAt ?? latestRow.row.updated ?? 0)
-        ? entry : latestRow, undefined);
-  if (recent) {
-    const { row, group } = recent;
-    const resume = node('button', '', 'resume');
-    resume.title = [row.title, group.path].filter(Boolean).join(' · ');
-    const name = node('span', group.name, projectColor(group.path || group.name));
-    name.prepend(templateIcon('folder-icon'));
-    const at = row.activityAt ?? row.updated;
-    resume.append(templateIcon('wave'), name, node('strong', row.title || row.id),
-      node('small', at ? resetDate.format(new Date(at * 1000)) : ''), node('b', 'Resume →'));
-    resume.onclick = () => openListed(row.id);
-    sessions.append(node('h2', 'Pick up where you left off', 'section-title'), resume);
-  }
-  const groups = [...overview.groups];
-  for (const project of overview.projects ?? []) {
-    if (!groups.some(group => group.path === project.path)) groups.push({ ...project, sessions: [] });
-  }
-  const when = (group: typeof groups[number]) => group.sessions.reduce((at, row) => Math.max(at, row.activityAt ?? row.updated ?? 0), 0);
-  groups.sort((a, b) => sortByName ? a.name.localeCompare(b.name) : when(b) - when(a));
-  const title = node('h2', 'Projects', 'section-title');
-  const sort = document.createElement('select');
-  sort.setAttribute('aria-label', 'Sort projects');
-  sort.add(new Option('Recent activity', 'recent')); sort.add(new Option('Name', 'name'));
-  sort.value = sortByName ? 'name' : 'recent';
-  sort.onchange = () => { sortByName = sort.value === 'name'; persistDrafts(); renderSessions(overview); };
-  title.append(node('small', String(groups.length)), sort);
-  sessions.append(title);
-  for (const group of groups) {
-    const list = node('ul', undefined, 'sessions');
-    const key = scopeKey(group.path ?? group.name);
-    function populate() {
-      if (list.childElementCount) return;
-      for (const row of group.sessions) list.append(sessionItem(row, false));
-      if (!group.sessions.length) list.append(node('li', 'No recent chats'));
+  // Explicit search/outline requests need all headings immediately. Otherwise
+  // keep slices short and leave the rest of the frame for input and layout.
+  function formatHistory(deadline?: IdleDeadline) {
+    cancelHistory();
+    if (!sessionId || paused || signal.aborted) return;
+    const until = performance.now() + (controls.active() ? 3 : 1);
+    for (const [target, text] of backlog) {
+      backlog.delete(target);
+      if (target.isConnected) renderMarkdown(target, text);
+      if (deadline && (performance.now() >= until || deadline.timeRemaining() < 1)) break;
     }
-    const section = document.createElement('details');
-    section.className = 'session-group';
-    section.open = expandedGroups.has(key);
-    const heading = node('summary', undefined, 'group-title');
-    heading.title = group.path ?? group.name;
-    const disclosure = node('span', undefined, 'disclosure');
-    disclosure.append(templateIcon('chevron-icon'));
-    const folder = node('i', '', projectColor(group.path || group.name));
-    folder.append(templateIcon('folder-icon'));
-    const duplicate = groups.some(other => other !== group && other.name === group.name);
-    heading.append(disclosure, folder, node('span', duplicate && group.path ? group.path : group.name),
-      node('small', String(group.sessions.length)), node('time', when(group) ? shortDate.format(new Date(when(group) * 1000)) : ''));
-    if (section.open) populate();
-    section.append(heading, list);
-    section.addEventListener('toggle', () => {
-      if (!section.isConnected) return;
-      if (section.open) { populate(); expandedGroups.add(key); }
-      else expandedGroups.delete(key);
-      persistDrafts();
+    scheduleHistory();
+  }
+  function formatMessage(target: HTMLElement, text: string, later: boolean) {
+    if (!later) {
+      if (target.firstElementChild) backlog.delete(target.firstElementChild as HTMLElement);
+      return renderMarkdown(target, text);
+    }
+    let slot = target.firstElementChild as HTMLElement | null;
+    if (!slot || !backlog.has(slot)) {
+      slot = node('div');
+      target.append(slot);
+    }
+    slot.textContent = text;
+    backlog.set(slot, text);
+  }
+  // Heading navigation and find must also work before the background pass completes.
+  byId('outline').addEventListener('click', () => formatHistory(), true);
+  root.addEventListener('keydown', e => {
+    const event = e as KeyboardEvent;
+    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyF') formatHistory();
+  }, true);
+
+  const deferredMarkdown = new Map<HTMLElement, string>();
+  document.addEventListener('selectionchange', () => {
+    if (!deferredMarkdown.size || !document.getSelection()?.isCollapsed) return;
+    for (const [target, text] of deferredMarkdown) if (target.isConnected) renderMarkdown(target, text);
+    deferredMarkdown.clear();
+  }, { signal });
+  // Limit parallel image traffic, even on a long restored chat. Discard replies for
+  // replaced nodes (e.g. a partial streaming message) and for other sessions.
+  let imageSeq = 0;
+  const imageQueue = new Set<HTMLElement>();
+  const imageJobs = new Map<number, HTMLElement>();
+  const visibleImages = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const item = entry.target as HTMLElement;
+      if (entry.isIntersecting) imageQueue.add(item);
+      else imageQueue.delete(item);
+    }
+    requestImages();
+  }, { root: main, rootMargin: '300px' });
+  function requestImages() {
+    if (!sessionId || paused || signal.aborted) return;
+    for (const item of imageQueue) {
+      if (imageJobs.size >= 2) return;
+      imageQueue.delete(item);
+      visibleImages.unobserve(item);
+      if (!item.isConnected) continue;
+      imageJobs.set(++imageSeq, item);
+      host.postMessage({ type: 'replyImage', id: sessionId, seq: imageSeq, src: item.dataset.file! });
+    }
+  }
+  function showImage(item: HTMLElement, url?: string) {
+    const label = item.textContent || 'Image';
+    const src = item.dataset.file!;
+    const fallback = () => {
+      const link = node('button', label + ' · Open file', 'source-link');
+      link.title = src;
+      link.onclick = () => host.postMessage({ type: 'openSource', reference: src });
+      item.replaceChildren(link);
+    };
+    if (!url) return fallback();
+    const image = new Image();
+    image.alt = label;
+    image.decoding = 'async';
+    image.onerror = fallback;
+    image.src = url;
+    const button = node('button', '', 'zoom-image');
+    button.title = 'View · ' + label;
+    button.onclick = () => {
+      const dialog = byId<HTMLDialogElement>('image-preview');
+      const preview = dialog.querySelector('img')!;
+      preview.src = url; preview.alt = label;
+      dialog.showModal();
+    };
+    button.append(image);
+    item.replaceChildren(button);
+  }
+  function renderMarkdown(target: HTMLElement, text: string) {
+    const previous = [...target.querySelectorAll('.foldable,.code-block')];
+    const selection = document.getSelection();
+    if (selection && !selection.isCollapsed && target.contains(selection.anchorNode)) {
+      // Keep the selected text stable; flush even when the stream stops before the next chunk.
+      deferredMarkdown.set(target, text);
+      return;
+    }
+    deferredMarkdown.delete(target);
+    const pictures = new Map<string, HTMLElement>();
+    for (const item of target.querySelectorAll<HTMLElement>('.inline-image')) {
+      visibleImages.unobserve(item);
+      imageQueue.delete(item);
+      if (item.querySelector('img')) pictures.set(item.dataset.file!, item);
+    }
+    target.innerHTML = markdown.render(text);
+    for (const item of target.querySelectorAll<HTMLElement>('.inline-image')) {
+      const old = pictures.get(item.dataset.file!);
+      if (old) { item.replaceWith(old); pictures.delete(item.dataset.file!); }
+      else visibleImages.observe(item);
+    }
+    for (const list of target.querySelectorAll<HTMLElement>(':scope > ul, :scope > ol, .table-wrap')) {
+      const count = list.matches('.table-wrap') ? list.querySelector('tbody')?.childElementCount : list.childElementCount;
+      if (!count || count < 8 || list.previousElementSibling?.classList.contains('alert') || list.querySelector('.alert')) continue;
+      list.classList.add('foldable', 'folded');
+      const more = node('button', `Show ${count - 5} more`, 'secondary expand-items');
+      more.onclick = () => list.classList.remove('folded');
+      list.after(more);
+    }
+    for (const block of target.querySelectorAll('.katex-block')) {
+      const source = block.querySelector('annotation')?.textContent;
+      if (!source) continue;
+      const wrap = node('span', undefined, 'formula');
+      const copy = copyButton(source, 'TeX', 'Copy LaTeX');
+      copy.title = 'Copy LaTeX';
+      block.replaceWith(wrap);
+      wrap.append(block, copy);
+    }
+    for (const pre of target.querySelectorAll('pre')) {
+      const code = pre.querySelector('code');
+      if (!code) continue;
+      const label = [...code.classList].find(name => name.startsWith('language-'))?.slice(9) || 'Code';
+      const block = node('div', undefined, 'code-block');
+      const bar = node('div', undefined, 'code-bar');
+      const copy = copyButton(code.textContent ?? '', 'Copy', 'Copy code');
+      const wrap = node('button', 'Wrap', 'secondary');
+      wrap.setAttribute('aria-pressed', 'false');
+      wrap.onclick = () => wrap.setAttribute('aria-pressed', String(block.classList.toggle('wrapped')));
+      bar.append(node('span', label), wrap, copy);
+      pre.replaceWith(block);
+      block.append(bar, pre);
+    }
+    target.querySelectorAll('.foldable,.code-block').forEach((item, index) => {
+      const prev = previous[index];
+      if (prev?.matches('.foldable:not(.folded)')) item.classList.remove('folded');
+      if (prev?.matches('.wrapped')) item.querySelector('button')?.click();
     });
-    const wrapper = node('div', '', 'project-row');
-    wrapper.append(section);
-    if (group.path) wrapper.append(pinButton(group.path, () => renderSessions(overview)));
-    sessions.append(wrapper);
-  }
-}
-
-function renderUsage(current: FreehandViewState) {
-  const box = byId('usage-data');
-  byId<HTMLButtonElement>('usage-refresh').disabled = Boolean(current.usageLoading);
-  box.replaceChildren();
-  if (current.usage) {
-    const raw = current.usage.plan?.trim() ?? '';
-    const plan = raw.replace(/^pro[_-]?(lite|max)$/i, 'pro $1').replace(/[_-]+/g, ' ')
-      .replace(/\b[a-z]/g, initial => initial.toUpperCase());
-    const caption = node('p', [plan, 'Codex CLI'].filter(Boolean).join(' · '), 'usage-caption');
-    caption.title = 'Limits for the account signed in to Codex CLI in WSL, independent of the selected chat model.';
-    box.append(caption);
-    for (const window of current.usage.windows) {
-      if (!Number.isFinite(window.used_percent)) continue;
-      const name = window.minutes === 10080 ? 'Weekly limit' : window.minutes && window.minutes % 1440 === 0
-        ? `${window.minutes / 1440}-day limit` : window.minutes && window.minutes % 60 === 0
-          ? `${window.minutes / 60}-hour limit` : window.minutes ? `${window.minutes}-minute limit` : 'Subscription limit';
-      const remaining = Math.max(0, Math.min(100, Math.round(100 - window.used_percent)));
-      const row = node('div', undefined, 'usage-window');
-      const line = node('div', undefined, 'usage-line');
-      line.append(node('span', name), node('strong', `${remaining}% left`));
-      const meter = document.createElement('progress');
-      meter.className = remaining <= 10 ? 'usage-meter low' : 'usage-meter';
-      meter.max = 100;
-      meter.value = remaining;
-      meter.setAttribute('aria-label', `${name}, remaining`);
-      row.append(line, meter);
-      if (window.resets_at && Number.isFinite(window.resets_at)) {
-        const date = new Date(window.resets_at * 1000);
-        if (Number.isFinite(date.getTime())) row.append(node('p', `Resets ${resetDate.format(date)}`, 'usage-resets'));
-      }
-      box.append(row);
-    }
-  }
-  box.setAttribute('aria-busy', String(Boolean(current.usageLoading)));
-  if (current.usageLoading) return;
-  if (current.usageError) box.append(node('p', current.usageError));
-  else if (current.usageChecked && !current.usage) box.append(node('p', 'No subscription limits reported by Freehand.'));
-}
-
-function renderState(next: FreehandViewState) {
-  const previous = state;
-  if (sessionId && next.conversation?.state.id !== sessionId) {
-    if (following) chatPositions.delete(sessionId);
-    else chatPositions.set(sessionId, main.scrollTop);
-  } else if (!showingSnapshot && previous?.connected && !sessionId && next.conversation && !searching) indexPosition = main.scrollTop;
-  if (!next.connected || previous?.scope !== next.scope) rendered = undefined;
-  if (showingSnapshot && (next.conversation || !next.working || !next.connected)) {
-    showingSnapshot = false;
-    log.inert = false;
-  }
-  state = next;
-  const session = next.conversation?.state;
-  document.querySelector<HTMLElement>('.topbar')!.hidden = !next.connected;
-  byId('connection').hidden = next.connected;
-  byId('connection-status').textContent = next.status || 'Connecting to Freehand…';
-  statusLine.textContent = next.status;
-  statusLine.hidden = !next.status;
-  const warning = next.statusKind === 'warning';
-  byId('feedback').classList.toggle('feedback-warning', warning);
-  dismissStatus.hidden = !warning;
-  for (const id of ['new', 'new-project', 'refresh', 'sessions-button']) {
-    byId<HTMLButtonElement>(id).disabled = next.working;
-  }
-  byId('sessions-button').hidden = !session;
-  byId('changes').hidden = !session;
-  byId<HTMLButtonElement>('changes').disabled = next.working;
-  byId('reconnect').hidden = next.working;
-  byId('manual').hidden = next.working;
-  byId('session-index').hidden = showingSnapshot || Boolean(session) || !next.connected;
-  const chatOpen = next.connected && Boolean(session);
-  byId('chat').hidden = !chatOpen && !showingSnapshot;
-  byId('composer').hidden = !chatOpen;
-  if (!chatOpen) latest.hidden = true;
-  if (!next.connected && usageCard.matches(':popover-open')) usageCard.hidePopover();
-  const streamRetry = chatOpen && !next.working && !next.streaming;
-  byId('retry-stream').hidden = !streamRetry;
-  byId('feedback').hidden = !next.connected || (!next.status && !streamRetry);
-  if (!session && (previous?.overview !== next.overview || previous?.conversation)) renderSessions(next.overview);
-  if (previous?.usage !== next.usage || previous?.usageChecked !== next.usageChecked
-    || previous?.usageLoading !== next.usageLoading || previous?.usageError !== next.usageError) renderUsage(next);
-
-  const switched = session?.id !== sessionId;
-  if (switched || previous?.connected !== next.connected) {
-    if (contextCard.matches(':popover-open')) contextCard.hidePopover();
-    preferences.reset();
-    outline.close();
-    profileRequest++;
-    profiles = []; profileTime = 0; profileError = '';
-    modelResults = undefined; modelsAt = 0; modelError = ''; modelLoading = false;
-    byId('branch').textContent = '';
-    if (session && next.connected) requestAnimationFrame(loadModels);
-  }
-  byId('outline').hidden = !session;
-  byId('brand').hidden = Boolean(session);
-  document.body.classList.toggle('in-chat', !!session);
-  if (switched) {
-    byId<HTMLDialogElement>('image-preview').close();
-    find.close();
-    if (sessionId) {
-      drafts.set(sessionId, draft.value);
-      draftImages.set(sessionId, images);
-      draftFiles.set(sessionId, files);
-    }
-    sessionId = session?.id;
-    draft.value = sessionId ? drafts.get(sessionId) ?? '' : '';
-    images = sessionId ? draftImages.get(sessionId) ?? [] : [];
-    files = sessionId ? draftFiles.get(sessionId) ?? [] : [];
-    pendingImages = [];
-    pendingFiles = [];
-    if (session && session.id !== rendered?.state.id) collapsedActivity.clear();
-    slashCommands = undefined;
-    sourcePaths.clear();
-    slashLoading = false;
-    slashDismissed = false;
-    renderAttachments();
-    byId('file-results').hidden = true;
-    setComposerNotice('');
-    if (modelCard.matches(':popover-open')) modelCard.hidePopover();
-    sending = false;
-    if (session) draft.focus({ preventScroll: true });
-    else {
-      main.scrollTop = indexPosition;
-      sessions.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus({ preventScroll: true });
-    }
-  }
-  const title = byId('session-title');
-  title.textContent = session ? session.title || 'New chat' : showingSnapshot ? 'Updating · ' + rendered?.state.title : 'Sessions';
-  title.title = title.textContent;
-  const project = byId('session-project');
-  const folder = session?.project ?? (session?.project === null ? '' : session?.cwd);
-  project.hidden = !folder;
-  byId('project-name').textContent = folder?.split('/').filter(Boolean).at(-1) ?? '';
-  project.title = folder ?? '';
-  project.className = projectColor(folder ?? '');
-  byId('environment').textContent = next.environment || '';
-  if (!session) return;
-  lastSessionId = session.id;
-  const parts: string[] = [];
-  if (session.busy) parts.push(session.stopping ? 'Stopping…' : 'Working…');
-  else if (session.elsewhere) parts.push('Working in another Freehand window');
-  else if (!next.streaming) parts.push('Connecting to session…');
-  byId('session-meta').textContent = parts.join(' · ');
-  const used = session.context_tokens;
-  const size = session.context_window;
-  if (previous?.conversation?.state.context_tokens !== used && contextCard.matches(':popover-open')) loadBreakdown();
-  const context = contextUsage(used, size);
-  const percent = context ? `${context.percent}%` : '—';
-  byId('context-value').textContent = percent;
-  byId('context-percent').textContent = context ? percent + ' used' : 'Usage unknown';
-  byId('context-model').textContent = [session.model, session.reasoning_effort].filter(Boolean).join(' · ');
-  byId('context-label').textContent = `${used ? used.toLocaleString() : '—'} / ${size ? size.toLocaleString() : '—'} tokens`;
-  byId('context-label').title = 'Last reported usage / configured window. Freehand may compact the conversation.';
-  byId('context').style.setProperty('--share', `${Math.min(100, context?.percent ?? 0)}%`);
-  const meter = byId<HTMLProgressElement>('context-meter');
-  meter.hidden = !context;
-  meter.max = 100;
-  meter.value = Math.min(100, context?.percent ?? 0);
-  byId('active-model').textContent = session.model ? modelLabel(session.model) : 'Model';
-  byId('active-effort').textContent = session.reasoning_effort ? effortLabel(session.reasoning_effort) : '';
-  model.disabled = !next.connected;
-  if (modelCard.matches(':popover-open') && (previous?.working !== next.working || previous?.conversation?.state.model !== session.model
-    || previous?.conversation?.state.reasoning_effort !== session.reasoning_effort || previous?.conversation?.state.busy !== session.busy)) renderModels();
-  stop.hidden = !session.busy;
-  queueSend.hidden = !session.busy;
-  send.setAttribute('aria-label', session.busy ? 'Steer' : 'Send');
-  send.title = session.busy ? 'Steer (Enter) · Queue (Ctrl+Enter)' : 'Send (Enter)';
-  stop.disabled = next.working || Boolean(session.stopping);
-  updateSend();
-  renderQueue(session);
-
-  if (revision !== next.revision) {
-    const restore = switched ? chatPositions.get(session.id) : main.scrollTop;
-    const follow = switched ? restore === undefined : following;
-    const conversation = next.conversation!;
-    const history = conversation.history;
-    const old = rendered?.state.id === session.id ? rendered.history : undefined;
-    const reuse = old && !session.busy && !session.elsewhere && old.length === history.length &&
-      old.every((event, i) => JSON.stringify(event) === JSON.stringify(history[i]));
-    revision = next.revision;
-    rendered = !session.busy && !session.elsewhere ? conversation : undefined;
-    if (!reuse) {
-      visibleImages.disconnect(); imageQueue.clear(); imageJobs.clear();
-      backlog.clear();
-      const expanded = new Set<number>();
-      if (!switched) {
-        log.querySelectorAll('details').forEach((item, index) => { if (item.open) expanded.add(index); });
-      }
-      deferredMarkdown.clear();
-      log.replaceChildren();
-      turns.clear();
-      reply = undefined;
-      live = undefined;
-      tool = undefined;
-      latestUndo = undefined;
-      activityEntries = undefined;
-      activityKey = 'start';
-      userMessages = 0;
-      history.forEach((event, index) => renderEvent(event, false, index < history.length - 24));
-      log.querySelectorAll('details').forEach((item, index) => { item.open = expanded.has(index); });
-      if (!log.childElementCount && !session.busy) {
-        const empty = node('div', undefined, 'empty');
-        const mark = node('div', undefined, 'empty-icon');
-        mark.append(templateIcon('chat-icon'));
-        empty.append(mark, node('h2', 'Start a conversation'));
-        log.append(empty);
-      }
-    }
-    if (backlog.size && !historyFrame) historyFrame = requestAnimationFrame(() => formatHistory());
-    following = follow;
-    if (follow) scrollToEnd();
-    else main.scrollTop = restore || 0;
-    updateLatest();
     outline.changed();
+    for (const element of target.querySelectorAll('a[href], :not(pre) > code')) {
+      const href = element.getAttribute('href');
+      const reference = href ?? element.textContent ?? '';
+      const file = sourceReference(reference, href !== null);
+      if (!file) continue;
+      const label = element.textContent || file.path;
+      const button = node('button', label, 'source-link');
+      if (href && label !== file.path && label !== reference && file.path.includes('/')) {
+        button.append(node('span', ` · ${file.path}`, 'source-path'));
+      }
+      button.setAttribute('type', 'button');
+      button.dataset.sourceReference = reference;
+      button.title = sourcePaths.get(reference) ?? file.path;
+      button.addEventListener('click', () => host.postMessage({ type: 'openSource', reference }));
+      element.replaceWith(button);
+    }
   }
-  showElapsed();
-  updateUndo();
-}
 
-function appendActivity(entry: HTMLElement) {
-  if (!activityEntries) {
-    const key = activityKey;
-    const entries: HTMLElement[] = [];
-    const toggle = node('button', undefined, 'activity-toggle');
-    const disclosure = node('span', undefined, 'tool-disclosure');
-    disclosure.append(templateIcon('chevron-icon'));
-    toggle.append(disclosure, node('span', 'Activity'));
-    toggle.setAttribute('type', 'button');
-    toggle.setAttribute('aria-expanded', String(!collapsedActivity.has(key)));
-    toggle.addEventListener('click', () => {
-      const collapsed = !collapsedActivity.has(key);
-      if (collapsed) collapsedActivity.add(key);
-      else collapsedActivity.delete(key);
-      toggle.setAttribute('aria-expanded', String(!collapsed));
-      for (const item of entries) item.hidden = collapsed;
+  for (const [id, type] of [
+    ['sessions-button', 'sessions'], ['new', 'new'], ['refresh', 'refresh'], ['reconnect', 'reconnect'],
+    ['retry-stream', 'reconnect'], ['manual', 'manual'], ['stop', 'stop'], ['changes', 'changes'],
+  ] as const) {
+    byId(id).addEventListener('click', () => host.postMessage({ type }));
+  }
+  dismissStatus.addEventListener('click', () => {
+    if (state?.statusKind === 'warning') host.postMessage({ type: 'dismissStatus', status: state.status });
+    draft.focus({ preventScroll: true });
+  });
+  const preferences = setupSettings({
+    postMessage: message => host.postMessage(message), current: () => state,
+    copy: (text, description) => copyButton(text, '', description),
+    skillsChanged: () => { slashCommands = undefined; },
+    showBranch: (id, branch) => { if (id === sessionId) byId('branch').textContent = branch; },
+  }, root, controls.key, signal);
+  byId('split-existing').onclick = () => { byId('split-menu').hidePopover(); controls.split('sessions'); };
+  byId('split-new').onclick = () => { byId('split-menu').hidePopover(); controls.split('new'); };
+  byId('settings').addEventListener('click', () => preferences.open());
+  for (const item of root.querySelectorAll<HTMLButtonElement>('[data-for]')) {
+    item.onclick = () => {
+      byId('more-menu').hidePopover();
+      const id = item.dataset.for!;
+      if (id === 'usage') usageCard.showPopover();
+      else if (id === 'new-project') projectButton.click();
+      else byId(id).click();
+    };
+  }
+  byId('manage-connections').addEventListener('click', () => {
+    modelCard.hidePopover();
+    preferences.open('connections');
+  });
+  usageCard.addEventListener('toggle', () => {
+    const open = usageCard.matches(':popover-open');
+    byId('usage').setAttribute('aria-expanded', String(open));
+    if (open) host.postMessage({ type: 'usage' });
+  });
+  byId('usage-refresh').addEventListener('click', () => host.postMessage({ type: 'usage', fresh: true }));
+
+  const contextCard = byId('context-card');
+  let breakdownRequest = 0;
+  function loadBreakdown() {
+    const id = sessionId;
+    const ticket = ++breakdownRequest;
+    if (!id || !contextCard.matches(':popover-open')) return;
+    const list = byId('breakdown');
+    list.textContent = 'Reading context…';
+    const labels = { messages: 'Messages', results: 'Tool results', calls: 'Tool calls', other: 'Other items' };
+    void preferences.request<Record<keyof typeof labels, number>>({ action: 'context', id }).then(totals => {
+      if (ticket !== breakdownRequest || sessionId !== id) return;
+      list.replaceChildren(node('strong', 'Token breakdown · Estimated'));
+      for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
+        if (!totals[key]) continue;
+        const row = node('div', undefined, 'usage-line');
+        row.append(node('span', labels[key]), node('strong', totals[key].toLocaleString()));
+        list.append(row);
+      }
+      list.append(node('p', list.childElementCount === 1 ? 'No context estimates yet.' :
+        'Based on transcript length.', 'usage-caption'));
+    }, () => { if (ticket === breakdownRequest) list.textContent = 'Token breakdown unavailable. Reopen to retry.'; });
+  }
+  contextCard.addEventListener('toggle', loadBreakdown);
+
+  // Popovers live in the document top layer, not the pane's coordinate space.
+  // Use the triggering button's viewport rect and flip near the bottom edge.
+  let sessionAnchor: HTMLElement | undefined;
+  const menus = new Map<HTMLElement, () => HTMLElement | undefined>([
+    [byId('more-menu'), () => byId('overflow')],
+    [byId('split-menu'), () => byId('pane-split')],
+    [sessionMenu, () => sessionAnchor],
+    [usageCard, () => byId('usage').offsetWidth ? byId('usage') : byId('overflow')],
+    [contextCard, () => byId('context')],
+  ]);
+  let popup: HTMLElement | undefined;
+  function placeMenu(card: HTMLElement) {
+    const anchor = menus.get(card)?.();
+    if (!anchor?.isConnected || !anchor.offsetWidth) { card.hidePopover(); return; }
+    const rect = anchor.getBoundingClientRect();
+    const below = window.innerHeight - rect.bottom - 12;
+    const above = rect.top - 12;
+    const height = card.scrollHeight + 2;
+    const up = card === contextCard ? above >= height || above > below : below < height && above > below;
+    const right = Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - card.offsetWidth - 8));
+    card.style.setProperty('--popup-right', `${right}px`);
+    card.style.setProperty('--popup-height', `${Math.max(32, up ? above : below)}px`);
+    card.style.setProperty('--popup-top', up ? 'auto' : `${rect.bottom + 4}px`);
+    card.style.setProperty('--popup-bottom', up ? `${window.innerHeight - rect.top + 4}px` : 'auto');
+  }
+  for (const card of menus.keys()) {
+    card.addEventListener('beforetoggle', event => {
+      if ((event as ToggleEvent).newState === 'open') {
+        popup = card;
+        // The size is available after the browser has promoted the popover.
+        reposition();
+      } else if (popup === card) popup = undefined;
+    });
+  }
+
+  function placePicker(card: HTMLElement, trigger: HTMLElement, above: boolean) {
+    if (!card.matches(':popover-open')) return;
+    const { left, top, bottom } = trigger.getBoundingClientRect();
+    const width = card.getBoundingClientRect().width;
+    const edge = Math.max(8, Math.min(window.innerHeight - 355, above ? window.innerHeight - top + 6 : bottom + 6));
+    card.style.setProperty('--picker-left', `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`);
+    card.style.setProperty('--picker-edge', `${edge}px`);
+    card.style.setProperty('--picker-height', `${Math.max(40, Math.min(620, window.innerHeight - edge - 8))}px`);
+  }
+
+  function positionPickers() {
+    placePicker(modelCard, model, true);
+    placePicker(projectCard, projectAnchor, false);
+  }
+  let pickerFrame = 0;
+  function reposition() {
+    if (!pickerFrame && (popup || modelCard.matches(':popover-open') || projectCard.matches(':popover-open')))
+      pickerFrame = requestAnimationFrame(() => { pickerFrame = 0; positionPickers(); if (popup) placeMenu(popup); });
+  }
+  window.addEventListener('resize', reposition, { signal });
+  const composerObserver = new ResizeObserver(reposition);
+  composerObserver.observe(byId('composer'));
+  composerObserver.observe(shell);
+  document.getElementById('workspace')!.addEventListener('scroll', reposition, { signal, passive: true });
+  main.addEventListener('scroll', () => { if (popup === sessionMenu) reposition(); }, { passive: true });
+
+  function effortLabel(effort: string) {
+    return effort === 'xhigh' ? 'Extra high' : effort.charAt(0).toUpperCase() + effort.slice(1);
+  }
+
+  function modelLabel(id: string) {
+    return id.split('-').map((part, index) => !index && part === 'gpt' ? 'GPT' :
+      part.charAt(0).toUpperCase() + part.slice(1)).join(id.startsWith('gpt-') ? ' ' : '-').replace(/^GPT /, 'GPT-');
+  }
+
+  function loadModels() {
+    if (paused || signal.aborted || !sessionId || !state?.connected) return;
+    if (!modelLoading && Date.now() - modelsAt > 60000) {
+      modelLoading = true;
+      host.postMessage({ type: 'models' });
+    }
+    if (Date.now() - profileTime < 60000) return;
+    profileTime = Date.now();
+    const request = ++profileRequest;
+    void preferences.request<ModelProfile[]>({ action: 'connections' }).then(items => {
+      if (request !== profileRequest) return;
+      profiles = items;
+      profileError = '';
+    }, () => {
+      if (request !== profileRequest) return;
+      profileTime = 0;
+      profileError = 'Could not refresh saved connections.';
+    }).finally(() => { if (modelCard.matches(':popover-open')) renderModels(); });
+  }
+  modelCard.addEventListener('toggle', () => {
+    const open = modelCard.matches(':popover-open');
+    model.setAttribute('aria-expanded', String(open));
+    if (!open) return;
+    modelFilter.value = '';
+    loadModels();
+    renderModels();
+    positionPickers();
+    modelFilter.focus();
+  });
+  modelFilter.addEventListener('input', renderModels);
+  modelFilter.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing && modelFilter.value.trim()) {
+      byId('model-list').querySelector<HTMLButtonElement>('button')?.click();
+    }
+  });
+  function renderModels() {
+    const list = byId('model-list');
+    list.replaceChildren();
+    const query = modelFilter.value.trim().toLowerCase();
+    const session = state?.conversation?.state;
+    if (!session) return;
+    byId('model-scope').textContent = `Current: ${session.model}. Model and effort may also set defaults for this connection.`;
+    const choices = modelOptions(session, modelResults?.models ?? [], profiles);
+    for (const option of choices) {
+      if (!option.other && favorites.delete(option.id)) { favorites.add(option.key); persistDrafts(); }
+    }
+    const matches = choices.filter(item => `${item.id} ${modelLabel(item.id)} ${item.label}`.toLowerCase().includes(query));
+    for (const starred of [true, false]) {
+      const group = matches.filter(item => favorites.has(item.key) === starred);
+      if (!group.length) continue;
+      list.append(node('p', starred ? 'Favorites' : 'Other models', 'picker-label'));
+      for (const { id, key, label, connection, other, context, local } of group) {
+        const row = node('div', undefined, 'picker-row');
+        const choice = document.createElement('button');
+        choice.type = 'button';
+        choice.className = 'choice picker-item';
+        choice.append(templateIcon(local ? 'terminal-icon' : 'model-icon'), node('span', modelLabel(id)));
+        if (other) {
+          choice.append(node('small', '↗ New chat', 'new-chat-tag'));
+          choice.setAttribute('aria-label', `${modelLabel(id)} · ${label} · New chat`);
+        }
+        choice.title = [id, label, context && `${context.toLocaleString()} tokens`, other && 'Changes default · starts a blank chat'].filter(Boolean).join(' · ');
+        const current = !other && session.model === id;
+        choice.disabled = Boolean(state?.working || session.busy || session.elsewhere || (!other && !current && !modelResults?.models.includes(id)));
+        if (current) {
+          choice.setAttribute('aria-current', 'true');
+          choice.append(node('span', '✓', 'check'));
+        }
+        choice.addEventListener('click', () => {
+          modelCard.hidePopover();
+          if (other) host.postMessage({ type: 'newModel', session: session.id, connection, model: id });
+          else if (!current) host.postMessage({ type: 'configure', session: session.id, key: 'model', value: id });
+        });
+        const star = document.createElement('button');
+        star.type = 'button';
+        star.className = 'icon-button';
+        star.textContent = starred ? '★' : '☆';
+        star.setAttribute('aria-label', `Favorite ${modelLabel(id)} · ${label}`);
+        star.setAttribute('aria-pressed', String(starred));
+        star.addEventListener('click', () => {
+          if (starred) favorites.delete(key);
+          else favorites.add(key);
+          persistDrafts();
+          renderModels();
+          modelFilter.focus();
+        });
+        row.append(choice, star);
+        list.append(row);
+      }
+    }
+    if (modelLoading || modelError || profileError) list.append(node('p', [modelLoading ? 'Refreshing models…' : modelError, profileError].filter(Boolean).join(' '), 'usage-caption'));
+    if (!list.childElementCount) list.append(node('p', 'No matching models.', 'usage-caption'));
+    renderEffort();
+  }
+
+  function renderEffort() {
+    const session = state?.conversation?.state;
+    const labels = session?.efforts ?? [];
+    byId('effort-box').hidden = !labels.length;
+    const list = byId('effort');
+    list.replaceChildren();
+    for (const value of labels) {
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      choice.className = 'choice';
+      choice.textContent = effortLabel(value);
+      choice.disabled = Boolean(state?.working || session?.busy || session?.elsewhere);
+      choice.setAttribute('aria-pressed', String(value === session?.reasoning_effort));
+      choice.addEventListener('click', () => host.postMessage({ type: 'configure', session: session!.id, key: 'reasoning_effort', value }));
+      list.append(choice);
+    }
+  }
+
+  function pinButton(path: string, render: () => void) {
+    const key = scopeKey(path);
+    const pin = node('button', '', 'icon-button pin');
+    pin.title = pins.has(key) ? 'Unpin project' : 'Pin project in Work in';
+    pin.setAttribute('aria-label', pin.title);
+    pin.setAttribute('aria-pressed', String(pins.has(key)));
+    pin.append(templateIcon('pin-icon'));
+    pin.onclick = () => {
+      if (!pins.delete(key)) pins.add(key);
+      persistDrafts(); render();
+    };
+    return pin;
+  }
+  function renderProjects() {
+    const list = byId('project-list');
+    list.replaceChildren();
+    if (!projectOptions) { list.append(node('p', projectError || 'Loading projects…', 'usage-caption')); return; }
+    const query = projectFilter.value.trim().toLowerCase();
+    const projects = projectOptions.filter(p => `${p.label} ${p.detail}`.toLowerCase().includes(query));
+    const section = (p: FreehandProjectChoice) => !p.path ? 0 : pins.has(scopeKey(p.path)) ? 1 : 2;
+    let last = 0;
+    for (const project of projects.sort((a, b) => section(a) - section(b))) {
+      if (last !== section(project)) {
+        last = section(project);
+        list.append(node('p', last === 1 ? 'Pinned' : 'Recent projects', 'picker-label'));
+      }
+      const row = node('div', '', 'picker-row');
+      const choice = document.createElement('button');
+      choice.className = 'choice picker-item';
+      const label = node('span', project.label);
+      const detail = project.path ? project.detail.replace(/[\\/][^\\/]+$/, '') : 'Start in its own folder';
+      label.append(node('small', detail.length > 36 ? detail.slice(0, 9) + '…' + detail.slice(-26) : detail));
+      choice.title = project.detail;
+      choice.setAttribute('aria-label', `${project.label} ${project.detail}`);
+      const icon = node('i', '', projectColor(project.path ?? ''));
+      icon.append(templateIcon(project.path ? 'folder-icon' : 'chat-icon'));
+      choice.append(icon, label);
+      if (project.current) choice.setAttribute('aria-current', 'true');
+      if (project.path && state?.environment) choice.append(node('small', state.environment, 'env'));
+      choice.onclick = () => { projectCard.hidePopover(); host.postMessage({ type: 'new', project: project.id }); };
+      row.append(choice);
+      if (project.path) row.append(pinButton(project.path, renderProjects));
+      list.append(row);
+    }
+    if (!projects.length) list.append(node('p', 'No matching projects.'));
+  }
+  projectFilter.oninput = renderProjects;
+  projectCard.addEventListener('toggle', () => {
+    if (projectCard.matches(':popover-open')) { projectFilter.value = ''; renderProjects(); projectFilter.focus(); }
+  });
+  byId('choose-folder').onclick = () => { projectCard.hidePopover(); host.postMessage({ type: 'new', project: 'browse' }); };
+  for (const menu of [projectCard, modelCard]) menu.addEventListener('keydown', event => {
+    if (event.isComposing || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    const rows = [...menu.querySelectorAll<HTMLButtonElement>('.picker-item:not(:disabled)')];
+    if (!rows.length) return;
+    let index = rows.indexOf(root.activeElement as HTMLButtonElement);
+    if (index < 0 && event.key === 'ArrowUp') index = 0;
+    event.preventDefault();
+    rows[(index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]?.focus();
+  });
+  projectFilter.onkeydown = event => {
+    if (!event.isComposing && event.key === 'Enter') projectCard.querySelector<HTMLButtonElement>('.picker-item')?.click();
+  };
+
+  projectButton.addEventListener('click', event => {
+    event.preventDefault();
+    if (projectCard.matches(':popover-open')) { projectCard.hidePopover(); return; }
+    projectAnchor = projectButton.offsetWidth ? projectButton : byId('overflow');
+    projectOptions = undefined;
+    projectError = '';
+    renderProjects();
+    projectCard.showPopover();
+    positionPickers();
+    host.postMessage({ type: 'projects' });
+  });
+
+  function querySessions() {
+    clearTimeout(searchTimer);
+    searchResult = undefined;
+    const query = filter.value.trim();
+    if (!searching) indexPosition = main.scrollTop;
+    searching = Boolean(archiveMode || query);
+    if (archiveMode || query) searchTimer = setTimeout(() => host.postMessage({ type: 'search', query }), 180);
+    renderSessions(state?.overview);
+    main.scrollTop = searching ? 0 : indexPosition;
+  }
+  filter.addEventListener('input', querySessions);
+  byId('archive').addEventListener('click', () => {
+    archiveMode = !archiveMode;
+    byId('archive').setAttribute('aria-pressed', String(archiveMode));
+    filter.placeholder = archiveMode ? 'Search archive' : 'Search sessions or projects';
+    querySessions();
+  });
+  filter.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing && filter.value.trim()) {
+      sessions.querySelector<HTMLButtonElement>('.session')?.click();
+    }
+  });
+
+  function sessionItem(row: FreehandSession, search: boolean) {
+    const title = row.title || row.id;
+    const item = node('li');
+    const button = node('button', undefined, 'session');
+    button.setAttribute('type', 'button');
+    button.setAttribute('aria-label', title + (row.busy ? ' (running)' : ''));
+    if (row.id === lastSessionId) button.setAttribute('aria-current', 'true');
+    button.title = title;
+    const details = node('span', undefined, 'session-result');
+    details.append(node('span', title, 'session-name'));
+    if (search) {
+      const info = [row.project, row.archived ? 'Archived' : '', row.line].filter(Boolean).join(' · ');
+      if (info) details.append(node('small', info));
+    }
+    button.append(templateIcon('chat-icon'), details);
+    if (row.busy) {
+      const indicator = node('span', undefined, 'running');
+      indicator.title = 'Running';
+      button.append(indicator);
+    } else if (row.updated && row.updated > 0) {
+      const date = new Date(row.updated * 1000);
+      if (Number.isFinite(date.getTime())) {
+        const time = document.createElement('time');
+        time.textContent = date.toDateString() === new Date().toDateString() ? messageTime.format(date) : shortDate.format(date);
+        time.dateTime = date.toISOString();
+        time.className = 'session-time';
+        button.append(time);
+      }
+    }
+    button.addEventListener('click', () => openListed(row.id, button));
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'icon-button session-more';
+    more.textContent = '···';
+    more.setAttribute('aria-label', `Actions for ${title}`);
+    more.addEventListener('click', () => {
+      byId('session-menu-title').textContent = title;
+      const actions = byId('session-actions');
+      actions.replaceChildren();
+      if (canSplit) {
+        const below = node('button', 'Open below', 'choice');
+        below.onclick = () => { sessionMenu.hidePopover(); controls.split('open', row.id); };
+        actions.append(below);
+      }
+      const options: [string, FreehandRequest][] = [
+        ['Export Markdown', { type: 'export', id: row.id, format: 'md' }],
+        ['Export HTML', { type: 'export', id: row.id, format: 'html' }],
+        ['Move to trash', { type: 'trash', id: row.id }],
+        ['Rename', { type: 'rename', id: row.id }],
+        [row.pinned ? 'Unpin' : 'Pin', { type: 'pin', id: row.id, pinned: !row.pinned }],
+        [row.archived ? 'Restore from archive' : 'Archive', { type: 'archive', id: row.id, archived: !row.archived }],
+      ];
+      for (const [label, request] of options) {
+        const action = node('button', label, 'choice');
+        action.addEventListener('click', () => { sessionMenu.hidePopover(); host.postMessage(request); });
+        actions.append(action);
+      }
+      sessionAnchor = more;
+      sessionMenu.showPopover();
+      actions.querySelector('button')?.focus();
+    });
+    item.append(button, more);
+    return item;
+  }
+
+  // Populate the first screen immediately. A single observer per pane fills
+  // further pages only as their edge approaches the visible sessions list.
+  const nextRows = new WeakMap<Element, () => void>();
+  const pageObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) nextRows.get(entry.target)?.();
+  }, { root: main, rootMargin: '360px 0px' });
+  function appendRows(list: HTMLElement, rows: FreehandSession[], search: boolean) {
+    let cursor = 0;
+    const sentinel = node('li');
+    sentinel.setAttribute('aria-hidden', 'true');
+    function more() {
+      pageObserver.unobserve(sentinel);
+      sentinel.remove();
+      const page = document.createDocumentFragment();
+      const end = Math.min(rows.length, cursor + 36);
+      while (cursor < end) page.append(sessionItem(rows[cursor++], search));
+      list.append(page);
+      if (cursor < rows.length) {
+        list.append(sentinel);
+        pageObserver.observe(sentinel);
+      }
+    }
+    nextRows.set(sentinel, more);
+    more();
+  }
+  function renderSessions(overview?: FreehandOverview) {
+    pageObserver.disconnect();
+    sessions.replaceChildren();
+    if (!overview) return;
+    const search = filter.value.trim();
+    if (archiveMode || search) {
+      const found = searchResult?.query === search ? searchResult : undefined;
+      const key = search.toLowerCase();
+      const local = archiveMode ? [] : overview.groups.flatMap(group => group.sessions.filter(row =>
+        `${group.name} ${group.path ?? ''} ${row.title}`.toLowerCase().includes(key)).map(row => ({ ...row, project: group.path || group.name })));
+      const rows = [...local, ...found?.results?.filter(row => archiveMode ? row.archived : !local.some(hit => hit.id === row.id)) ?? []];
+      if (!found && !rows.length) { sessions.append(node('p', 'Searching Freehand…', 'empty-filter')); return; }
+      if (!rows?.length) {
+        sessions.append(node('p', found?.error || (archiveMode ? 'No archived sessions found.' : 'No matching sessions.'), 'empty-filter'));
+        return;
+      }
+      const list = node('ul', undefined, 'sessions');
+      appendRows(list, rows, true);
+      sessions.append(node('h2', archiveMode ? 'Archived sessions' : 'Search results', 'group-title'), list);
+      return;
+    }
+    if (!overview.groups.length && !overview.projects?.length) {
+      const empty = node('div', undefined, 'empty');
+      const mark = node('div', undefined, 'empty-icon');
+      mark.append(templateIcon('chat-icon'));
+      const newChat = document.createElement('button');
+      newChat.type = 'button';
+      newChat.className = 'secondary';
+      newChat.textContent = 'Start a chat';
+      newChat.addEventListener('click', () => host.postMessage({ type: 'new' }));
+      empty.append(mark, node('h2', 'No recent sessions'), newChat);
+      sessions.append(empty);
+      return;
+    }
+    const recent = overview.groups.filter(group => !group.missing).flatMap(group => group.sessions.map(row => ({ row, group })))
+      .reduce<{ row: FreehandSession; group: FreehandOverview['groups'][number] } | undefined>((latestRow, entry) =>
+        !latestRow || (entry.row.activityAt ?? entry.row.updated ?? 0) > (latestRow.row.activityAt ?? latestRow.row.updated ?? 0)
+          ? entry : latestRow, undefined);
+    if (recent) {
+      const { row, group } = recent;
+      const resume = node('button', '', 'resume');
+      resume.title = [row.title, group.path].filter(Boolean).join(' · ');
+      const name = node('span', group.name, projectColor(group.path || group.name));
+      name.prepend(templateIcon('folder-icon'));
+      const at = row.activityAt ?? row.updated;
+      resume.append(templateIcon('wave'), name, node('strong', row.title || row.id),
+        node('small', at ? resetDate.format(new Date(at * 1000)) : ''), node('b', 'Resume →'));
+      resume.onclick = () => openListed(row.id, resume);
+      sessions.append(node('h2', 'Pick up where you left off', 'section-title'), resume);
+    }
+    const groups = [...overview.groups];
+    for (const project of overview.projects ?? []) {
+      if (!groups.some(group => group.path === project.path)) groups.push({ ...project, sessions: [] });
+    }
+    const nameCounts = new Map<string, number>();
+    const latest = new Map(groups.map(group => {
+      nameCounts.set(group.name, (nameCounts.get(group.name) ?? 0) + 1);
+      return [group, group.sessions.reduce((at, row) => Math.max(at, row.activityAt ?? row.updated ?? 0), 0)];
+    }));
+    const when = (group: typeof groups[number]) => latest.get(group)!;
+    groups.sort((a, b) => sortByName ? a.name.localeCompare(b.name) : when(b) - when(a));
+    const title = node('h2', 'Projects', 'section-title');
+    const sort = document.createElement('select');
+    sort.setAttribute('aria-label', 'Sort projects');
+    sort.add(new Option('Recent activity', 'recent')); sort.add(new Option('Name', 'name'));
+    sort.value = sortByName ? 'name' : 'recent';
+    sort.onchange = () => { sortByName = sort.value === 'name'; persistDrafts(); renderSessions(overview); };
+    title.append(node('small', String(groups.length)), sort);
+    sessions.append(title);
+    for (const group of groups) {
+      const list = node('ul', undefined, 'sessions');
+      const key = scopeKey(group.path ?? group.name);
+      function populate() {
+        if (list.childElementCount) return;
+        appendRows(list, group.sessions, false);
+        if (!group.sessions.length) list.append(node('li', 'No recent chats'));
+      }
+      const section = document.createElement('details');
+      section.className = 'session-group';
+      section.open = expandedGroups.has(key);
+      const heading = node('summary', undefined, 'group-title');
+      heading.title = group.path ?? group.name;
+      const disclosure = node('span', undefined, 'disclosure');
+      disclosure.append(templateIcon('chevron-icon'));
+      const folder = node('i', '', projectColor(group.path || group.name));
+      folder.append(templateIcon('folder-icon'));
+      const duplicate = nameCounts.get(group.name)! > 1;
+      heading.append(disclosure, folder, node('span', duplicate && group.path ? group.path : group.name),
+        node('small', String(group.sessions.length)), node('time', when(group) ? shortDate.format(new Date(when(group) * 1000)) : ''));
+      if (section.open) populate();
+      section.append(heading, list);
+      section.addEventListener('toggle', () => {
+        if (!section.isConnected) return;
+        if (section.open) { populate(); expandedGroups.add(key); }
+        else expandedGroups.delete(key);
+        persistDrafts();
+      });
+      const wrapper = node('div', '', 'project-row');
+      wrapper.append(section);
+      if (group.path) wrapper.append(pinButton(group.path, () => renderSessions(overview)));
+      sessions.append(wrapper);
+    }
+  }
+
+  function renderUsage(current: FreehandViewState) {
+    const box = byId('usage-data');
+    byId<HTMLButtonElement>('usage-refresh').disabled = Boolean(current.usageLoading);
+    box.replaceChildren();
+    if (current.usage) {
+      const raw = current.usage.plan?.trim() ?? '';
+      const plan = raw.replace(/^pro[_-]?(lite|max)$/i, 'pro $1').replace(/[_-]+/g, ' ')
+        .replace(/\b[a-z]/g, initial => initial.toUpperCase());
+      const caption = node('p', [plan, 'Codex CLI'].filter(Boolean).join(' · '), 'usage-caption');
+      caption.title = 'Limits for the account signed in to Codex CLI in WSL, independent of the selected chat model.';
+      box.append(caption);
+      for (const window of current.usage.windows) {
+        if (!Number.isFinite(window.used_percent)) continue;
+        const name = window.minutes === 10080 ? 'Weekly limit' : window.minutes && window.minutes % 1440 === 0
+          ? `${window.minutes / 1440}-day limit` : window.minutes && window.minutes % 60 === 0
+            ? `${window.minutes / 60}-hour limit` : window.minutes ? `${window.minutes}-minute limit` : 'Subscription limit';
+        const remaining = Math.max(0, Math.min(100, Math.round(100 - window.used_percent)));
+        const row = node('div', undefined, 'usage-window');
+        const line = node('div', undefined, 'usage-line');
+        line.append(node('span', name), node('strong', `${remaining}% left`));
+        const meter = document.createElement('progress');
+        meter.className = remaining <= 10 ? 'usage-meter low' : 'usage-meter';
+        meter.max = 100;
+        meter.value = remaining;
+        meter.setAttribute('aria-label', `${name}, remaining`);
+        row.append(line, meter);
+        if (window.resets_at && Number.isFinite(window.resets_at)) {
+          const date = new Date(window.resets_at * 1000);
+          if (Number.isFinite(date.getTime())) row.append(node('p', `Resets ${resetDate.format(date)}`, 'usage-resets'));
+        }
+        box.append(row);
+      }
+    }
+    box.setAttribute('aria-busy', String(Boolean(current.usageLoading)));
+    if (current.usageLoading) return;
+    if (current.usageError) box.append(node('p', current.usageError));
+    else if (current.usageChecked && !current.usage) box.append(node('p', 'No subscription limits reported by Freehand.'));
+  }
+
+  // The host sends the transcript before the event stream's hello. A transient
+  // Reconnect bar between these two events would shift every visible message.
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  function updateConnectionFeedback(next: FreehandViewState) {
+    const pending = next.connected && next.conversation && !next.streaming && !next.working;
+    const feedback = byId('feedback');
+    const retry = byId('retry-stream');
+    if (pending && !next.status) {
+      if (retryTimer !== undefined && next.conversation?.state.id === sessionId) return;
+      clearTimeout(retryTimer);
+      feedback.hidden = retry.hidden = true;
+      retryTimer = setTimeout(() => {
+        statusLine.textContent = 'Connecting to session…';
+        statusLine.hidden = retry.hidden = feedback.hidden = false;
+      }, 1000);
+      return;
+    }
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    statusLine.textContent = next.status;
+    statusLine.hidden = !next.status;
+    retry.hidden = !pending;
+    feedback.hidden = !next.connected || !next.status;
+  }
+
+  function renderState(next: FreehandViewState) {
+    const previous = state;
+    if (sessionId && next.conversation?.state.id !== sessionId) {
+      if (following) chatPositions.delete(sessionId);
+      else chatPositions.set(sessionId, beforePause ?? readingPosition(main, log));
+    } else if (!showingSnapshot && previous?.connected && !sessionId && next.conversation && !searching) indexPosition = main.scrollTop;
+    if (!next.connected || previous?.scope !== next.scope) rendered = undefined;
+    if (showingSnapshot && (next.conversation || !next.working || !next.connected)) {
+      showingSnapshot = false;
+      log.inert = false;
+    }
+    state = next;
+    const session = next.conversation?.state;
+    if (!openingChat.hidden) {
+      const reset = !next.connected || previous?.scope !== next.scope || !!session || next.statusKind === 'warning';
+      if (reset || (previous?.working && !next.working && !queuedOpen)) {
+        openingChat.hidden = true;
+        queuedOpen = undefined;
+        main.removeAttribute('aria-busy');
+        sessions.querySelector('[aria-busy]')?.removeAttribute('aria-busy');
+      } else if (queuedOpen && !next.working) {
+        const id = queuedOpen;
+        queuedOpen = undefined;
+        requestChat(id);
+      }
+    }
+    if (session?.id !== sessionId) unread = false;
+    if (paused && previous?.conversation?.state.busy && session && !session.busy) unread = true;
+    updateBadge();
+    byId<HTMLButtonElement>('pane-close').disabled = next.working || sending;
+    byId<HTMLButtonElement>('pane-split').disabled = !next.connected || next.working;
+    root.querySelector<HTMLElement>('.topbar')!.hidden = !next.connected;
+    byId('connection').classList.remove('opening-pane');
+    byId('connection').hidden = next.connected;
+    byId('connection-status').textContent = next.status || 'Connecting to Freehand…';
+    const warning = next.statusKind === 'warning';
+    byId('feedback').classList.toggle('feedback-warning', warning);
+    dismissStatus.hidden = !warning;
+    for (const id of ['new', 'new-project', 'refresh', 'sessions-button']) {
+      byId<HTMLButtonElement>(id).disabled = next.working;
+    }
+    byId('sessions-button').hidden = !session;
+    byId('changes').hidden = !session;
+    byId<HTMLButtonElement>('changes').disabled = next.working;
+    byId('reconnect').hidden = next.working;
+    byId('manual').hidden = next.working;
+    byId('session-index').hidden = showingSnapshot || Boolean(session) || !next.connected;
+    const chatOpen = next.connected && Boolean(session);
+    byId('chat').hidden = !chatOpen && !showingSnapshot;
+    byId('composer').hidden = !chatOpen;
+    if (!chatOpen) latest.hidden = true;
+    if (!next.connected && usageCard.matches(':popover-open')) usageCard.hidePopover();
+    updateConnectionFeedback(next);
+    if (!session && (previous?.overview !== next.overview || previous?.conversation)) renderSessions(next.overview);
+    if (previous?.usage !== next.usage || previous?.usageChecked !== next.usageChecked
+      || previous?.usageLoading !== next.usageLoading || previous?.usageError !== next.usageError) renderUsage(next);
+
+    const switched = session?.id !== sessionId;
+    if (switched || previous?.connected !== next.connected) {
+      if (contextCard.matches(':popover-open')) contextCard.hidePopover();
+      preferences.reset();
+      outline.close();
+      profileRequest++;
+      profiles = []; profileTime = 0; profileError = '';
+      modelResults = undefined; modelsAt = 0; modelError = ''; modelLoading = false;
+      byId('branch').textContent = '';
+      if (session && next.connected && !paused) requestAnimationFrame(loadModels);
+    }
+    byId('outline').hidden = !session;
+    byId('brand').hidden = Boolean(session);
+    shell.classList.toggle('in-chat', !!session);
+    if (switched) {
+      cancelHistory();
+      byId<HTMLDialogElement>('image-preview').close();
+      find.close(false);
+      if (sessionId) {
+        drafts.set(sessionId, draft.value);
+        draftImages.set(sessionId, images);
+        draftFiles.set(sessionId, files);
+      }
+      sessionId = session?.id;
+      if (paused) { beforePause = sessionId ? chatPositions.get(sessionId) : undefined; following = !beforePause; }
+      draft.value = sessionId ? drafts.get(sessionId) ?? '' : '';
+      images = sessionId ? draftImages.get(sessionId) ?? [] : [];
+      files = sessionId ? draftFiles.get(sessionId) ?? [] : [];
+      pendingImages = [];
+      pendingFiles = [];
+      if (session && session.id !== rendered?.state.id) collapsedActivity.clear();
+      slashCommands = undefined;
+      sourcePaths.clear();
+      slashLoading = false;
+      slashDismissed = false;
+      renderAttachments();
+      byId('file-results').hidden = true;
+      setComposerNotice('');
+      if (modelCard.matches(':popover-open')) modelCard.hidePopover();
+      sending = false;
+      if (session && !paused && controls.active()) draft.focus({ preventScroll: true });
+      else if (!session) {
+        main.scrollTop = indexPosition;
+        if (controls.active()) sessions.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus({ preventScroll: true });
+      }
+    }
+    const title = byId('session-title');
+    title.textContent = session ? session.title || 'New chat' : showingSnapshot ? 'Updating · ' + rendered?.state.title : 'Sessions';
+    title.title = title.textContent;
+    const project = byId('session-project');
+    const folder = session?.project ?? (session?.project === null ? '' : session?.cwd);
+    project.hidden = !folder;
+    byId('project-name').textContent = folder?.split('/').filter(Boolean).at(-1) ?? '';
+    project.title = folder ?? '';
+    project.className = projectColor(folder ?? '');
+    byId('environment').textContent = next.environment || '';
+    if (!session) return;
+    if (switched) {
+      pageObserver.disconnect();
+      sessions.replaceChildren();
+    }
+    lastSessionId = session.id;
+    const parts: string[] = [];
+    if (session.busy) parts.push(session.stopping ? 'Stopping…' : 'Working…');
+    else if (session.elsewhere) parts.push('Working in another Freehand window');
+    byId('session-meta').textContent = parts.join(' · ');
+    byId('session-meta').classList.toggle('working', Boolean(session.busy && !session.stopping));
+    const used = session.context_tokens;
+    const size = session.context_window;
+    if (previous?.conversation?.state.context_tokens !== used && contextCard.matches(':popover-open')) loadBreakdown();
+    const context = contextUsage(used, size);
+    const percent = context ? `${context.percent}%` : '—';
+    byId('context-value').textContent = percent;
+    byId('context-percent').textContent = context ? percent + ' used' : 'Usage unknown';
+    byId('context-model').textContent = [session.model, session.reasoning_effort].filter(Boolean).join(' · ');
+    byId('context-label').textContent = `${used ? used.toLocaleString() : '—'} / ${size ? size.toLocaleString() : '—'} tokens`;
+    byId('context-label').title = 'Last reported usage / configured window. Freehand may compact the conversation.';
+    byId('context').style.setProperty('--share', `${Math.min(100, context?.percent ?? 0)}%`);
+    const meter = byId<HTMLProgressElement>('context-meter');
+    meter.hidden = !context;
+    meter.max = 100;
+    meter.value = Math.min(100, context?.percent ?? 0);
+    byId('active-model').textContent = session.model ? modelLabel(session.model) : 'Model';
+    byId('active-effort').textContent = session.reasoning_effort ? effortLabel(session.reasoning_effort) : '';
+    const name = [session.model, session.reasoning_effort].filter(Boolean).join(' · ');
+    model.title = name ? `Choose model and reasoning effort · ${name}` : 'Choose model and reasoning effort';
+    model.setAttribute('aria-label', model.title);
+    byId('context').title = `Context · ${percent}`;
+    model.disabled = !next.connected;
+    if (modelCard.matches(':popover-open') && (previous?.working !== next.working || previous?.conversation?.state.model !== session.model
+      || previous?.conversation?.state.reasoning_effort !== session.reasoning_effort || previous?.conversation?.state.busy !== session.busy)) renderModels();
+    stop.hidden = !session.busy;
+    queueSend.hidden = !session.busy;
+    send.setAttribute('aria-label', session.busy ? 'Steer' : 'Send');
+    send.title = session.busy ? 'Steer (Enter) · Queue (Ctrl+Enter)' : 'Send (Enter)';
+    stop.disabled = next.working || Boolean(session.stopping);
+    updateSend();
+    renderQueue(session);
+
+    if (paused) {
+      if (revision !== next.revision) pendingHistory = true;
+      return;
+    }
+    if (revision !== next.revision) {
+      const restore = switched ? chatPositions.get(session.id) : beforePause ?? (following ? undefined : readingPosition(main, log));
+      const follow = switched ? restore === undefined : following;
+      const conversation = next.conversation!;
+      const history = conversation.history;
+      const old = rendered?.state.id === session.id ? rendered.history : undefined;
+      const reuse = old && !session.busy && !session.elsewhere && old.length === history.length &&
+        old.every((event, i) => JSON.stringify(event) === JSON.stringify(history[i]));
+      revision = next.revision;
+      rendered = !session.busy && !session.elsewhere ? conversation : undefined;
+      if (!reuse) {
+        visibleImages.disconnect(); imageQueue.clear(); imageJobs.clear();
+        backlog.clear();
+        const expanded = new Set<number>();
+        if (!switched) {
+          log.querySelectorAll('details').forEach((item, index) => { if (item.open) expanded.add(index); });
+        }
+        deferredMarkdown.clear();
+        log.replaceChildren();
+        turns.clear();
+        reply = undefined;
+        live = undefined;
+        tool = undefined;
+        latestUndo = undefined;
+        activityEntries = undefined;
+        activityKey = 'start';
+        userMessages = 0;
+        history.forEach((event, index) => renderEvent(event, false, index < history.length - 24));
+        log.querySelectorAll('details').forEach((item, index) => { item.open = expanded.has(index); });
+        if (!log.childElementCount && !session.busy) {
+          const empty = node('div', undefined, 'empty');
+          const mark = node('div', undefined, 'empty-icon');
+          mark.append(templateIcon('chat-icon'));
+          empty.append(mark, node('h2', 'Start a conversation'));
+          log.append(empty);
+        }
+      }
+      scheduleHistory();
+      following = follow;
+      if (follow) scrollToEnd();
+      else restoreReading(main, log, restore);
       updateLatest();
-    });
-    log.append(toggle);
-    activityEntries = entries;
-  }
-  activityEntries.push(entry);
-  entry.hidden = collapsedActivity.has(activityKey);
-  log.append(entry);
-}
-
-function lineCounts(added: number, deleted: number) {
-  const counts = node('span', undefined, 'diff-counts');
-  counts.append(node('span', `+${added}`, 'tool-passed'), node('span', `−${deleted}`, 'tool-failed'));
-  return counts;
-}
-
-let latestUndo: HTMLButtonElement | undefined;
-const undone = new Set<string>();
-function updateUndo() {
-  const session = state?.conversation?.state;
-  if (!latestUndo || !session) return;
-  latestUndo.disabled = Boolean(state?.working || session.busy || session.elsewhere);
-}
-
-function renderChanges(event: FreehandEvent, existing?: HTMLElement) {
-  if (!event.commit) return;
-  const request = { type: 'changes', commit: event.commit, to: event.to } as const;
-  const card = existing ?? node('section', undefined, 'diff-card');
-  const expanded = card.querySelector('.diff-toggle')?.getAttribute('aria-expanded') === 'true';
-  const undo = existing?.querySelector<HTMLButtonElement>('.diff-undo') ?? document.createElement('button');
-  card.replaceChildren();
-  card.dataset.checkpoint = event.commit;
-  card.dataset.to = event.to ?? '';
-  const header = node('div', undefined, 'diff-header');
-  const review = node('button', undefined, 'diff-review');
-  review.setAttribute('aria-label', 'View changes');
-  review.addEventListener('click', () => host.postMessage(request));
-  const files = event.files ?? [];
-  const totals = node('div', undefined, 'diff-totals');
-  review.append(templateIcon('diff-icon'), totals, node('span', 'View changes', 'diff-caption'));
-  header.append(review);
-  if (!existing) {
-    if (latestUndo) latestUndo.hidden = true;
-    const n = [...turns].at(-1);
-    const commit = event.commit;
-    const session = sessionId;
-    undo.className = 'diff-undo secondary';
-    undo.append(templateIcon('rewind-icon'), 'Undo');
-    undo.hidden = n === undefined || !session || undone.has(session + ':' + commit);
-    undo.addEventListener('click', () => {
-      if (session && n !== undefined) host.postMessage({ type: 'undo', session, commit, n });
-    });
-    latestUndo = undo;
+      outline.changed();
+    }
+    showElapsed();
     updateUndo();
   }
-  header.append(undo);
-  card.append(header);
-  if (!existing) log.append(card);
-  if (!files.length) {
-    totals.textContent = 'Checkpoint changes';
-    return;
-  }
-  // Freehand journals at most 200 rows, even when the checkpoint is larger.
-  const label = !existing && files.length === 200 ? 'First 200 files' : `Changed ${files.length} ${files.length === 1 ? 'file' : 'files'}`;
-  let added = 0;
-  let deleted = 0;
-  const extra = node('div', undefined, 'diff-extra');
-  extra.hidden = !expanded;
-  for (const file of files) { added += file.added; deleted += file.deleted; }
-  totals.append(node('span', label), lineCounts(added, deleted));
-  let index = 0;
-  const more = node('button', '', 'diff-toggle');
-  function batch() {
-    more.remove();
-    const end = Math.min(index + 20, files.length);
-    while (index < end) {
-      const file = files[index++];
-      const row = node('button', undefined, 'diff-file');
-      row.title = file.path;
-      row.append(node('span', file.path, 'diff-path'),
-        file.binary ? node('span', 'Binary', 'diff-binary') : lineCounts(file.added, file.deleted));
-      row.addEventListener('click', () => host.postMessage({ ...request, path: file.path }));
-      extra.append(row);
-    }
-    if (index < files.length) {
-      more.textContent = `Show more · ${files.length - index} remaining`;
-      extra.append(more);
-    }
-  }
-  more.onclick = batch;
-  const toggle = node('button', '', 'icon-button diff-toggle');
-  toggle.append(templateIcon('chevron-icon'));
-  toggle.setAttribute('aria-label', 'Toggle changed files');
-  toggle.setAttribute('aria-expanded', String(expanded));
-  toggle.onclick = () => {
-    if (!index) batch();
-    extra.hidden = !extra.hidden;
-    toggle.setAttribute('aria-expanded', String(!extra.hidden));
-    updateLatest();
-  };
-  if (expanded) batch();
-  header.prepend(toggle);
-  card.append(extra);
-}
 
-let elapsedTimer: ReturnType<typeof setTimeout>;
-function showElapsed() {
-  clearTimeout(elapsedTimer);
-  const session = state?.conversation?.state;
-  if (!session?.busy || !reply?.header || document.hidden) return;
-  const start = session.since || reply.start;
-  const elapsed = start ? Math.max(0, Math.floor(Date.now() / 1000 - start)) : 0;
-  const clock = start ? ` · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}` : '';
-  reply.header.textContent = `${session.stopping ? 'Stopping' : 'Working'}${clock}`;
-  elapsedTimer = setTimeout(showElapsed, 1000);
-}
-document.addEventListener('visibilitychange', showElapsed);
-let reply: { n: number; header?: HTMLElement; model?: HTMLElement; start?: number; foot?: HTMLElement } | undefined;
-
-function answerActions(target: HTMLElement, text: string, at?: number, modelId?: string) {
-  const foot = node('div', undefined, 'reply-actions');
-  foot.append(copyButton(text, 'Copy', 'Copy reply'));
-  const id = sessionId;
-  if (reply && id) {
-    const { n, start } = reply;
-    reply.foot?.remove();
-    reply.foot = foot;
-    const branch = document.createElement('button');
-    branch.className = 'secondary';
-    branch.textContent = 'Branch';
-    branch.title = 'Continue in a new chat sharing the same files';
-    branch.onclick = () => host.postMessage({ type: 'branch', id, n });
-    foot.append(branch);
-    if (at && start && at >= start) {
-      const elapsed = Math.round(at - start);
-      if (reply.header) reply.header.textContent = elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`;
-    }
-  }
-  if (modelId && reply?.model) reply.model.textContent = modelLabel(modelId);
-  target.append(foot);
-}
-
-function renderEvent(event: FreehandEvent, streaming: boolean, later = false) {
-  if (streaming) rendered = undefined;
-  switch (event.type) {
-    case 'user': {
-      if (event.n !== undefined && turns.has(event.n)) return;
-      if (event.n !== undefined) {
-        turns.add(event.n);
-        reply = { n: event.n, start: event.at };
-      }
-      if (latestUndo) latestUndo.hidden = true;
-      latestUndo = undefined;
-      live = undefined;
-      activityEntries = undefined;
-      userMessages++;
-      activityKey = event.n === undefined ? `message-${userMessages}` : `turn-${event.n}`;
-      if (streaming) collapsedActivity.delete(activityKey);
-      if (log.firstElementChild?.classList.contains('empty')) log.firstElementChild.remove();
-      const user = node('article', undefined, 'message user');
-      const heading = node('div', undefined, 'message-head');
-      heading.append(node('strong', 'You', 'author'));
-      if (event.n !== undefined) {
-        const n = event.n;
-        const rewind = document.createElement('button');
-        rewind.className = 'icon-button';
-        rewind.type = 'button';
-        rewind.title = 'Rewind to before this message';
-        rewind.setAttribute('aria-label', 'Rewind');
-        rewind.append(templateIcon('rewind-icon'));
-        rewind.addEventListener('click', () => host.postMessage({ type: 'rewind', n }));
-        heading.append(rewind);
-      }
-      user.append(heading, node('div', event.text ?? ''));
-      const id = sessionId;
-      if (id) for (const picture of event.pictures ?? []) {
-        const preview = document.createElement('button');
-        preview.className = 'secondary attachment';
-        preview.textContent = 'View · ' + picture;
-        preview.onclick = () => host.postMessage({ type: 'preview', id, picture });
-        user.append(preview);
-      }
-      if (event.at && Number.isFinite(event.at)) user.dataset.time = messageTime.format(event.at * 1000);
-      log.append(user);
-      if (reply && event.n !== undefined) {
-        const heading = node('div', '', 'turn-heading');
-        reply.header = node('small');
-        reply.model = node('small', streaming ? state?.conversation?.state.model : undefined);
-        heading.append(templateIcon('brand-icon'), node('strong', 'Freehand'), reply.model, reply.header);
-        log.append(heading);
-        if (streaming) showElapsed();
-      }
-      outline.changed();
-      break;
-    }
-    case 'assistant':
-    case 'finish': {
-      const text = event.text ?? event.summary ?? '';
-      if (!text.trim()) break;
-      const target = live?.type === 'text' && live.text === text ? live.node : node('article', undefined, 'message');
-      formatMessage(target, text, later);
-      if (!streaming) answerActions(target, text, event.at, event.replyModel);
-      if (!target.isConnected) log.append(target);
-      live = undefined;
-      break;
-    }
-    case 'thought':
-    case 'reasoning':
-    case 'text': {
-      const type = event.type === 'text' ? 'text' : 'reasoning';
-      const delta = event.delta ?? event.text;
-      if (!delta) return;
-      if (!live || live.type !== type || (type === 'text' && !streaming)) {
-        const content = type === 'text' ? node('article', undefined, 'message') : node('div', undefined, 'reasoning-copy');
-        if (type === 'reasoning') {
-          const entry = node('div', undefined, 'trace reasoning-entry');
-          entry.append(templateIcon('note-icon'), content);
-          appendActivity(entry);
-        } else log.append(content);
-        live = { type, node: content, text: '' };
-      }
-      const separate = type === 'reasoning' && live.text && (live.boundary || !streaming);
-      live.text = separate ? `${live.text.trimEnd()}\n\n${delta.trimStart()}` : live.text + delta;
-      live.boundary = false;
-      if (!streaming) formatMessage(live.node, live.text, later);
-      else if (!live.rendering) {
-        const block = live;
-        block.rendering = true;
-        requestAnimationFrame(() => {
-          block.rendering = false;
-          if (!block.node.isConnected) return;
-          renderMarkdown(block.node, block.text);
-          scheduleLayout();
-        });
-      }
-      break;
-    }
-    case 'block_end':
-      if (live?.type === 'reasoning') live.boundary = true;
-      break;
-    case 'changes':
-      renderChanges(event);
-      break;
-    case 'returned':
-      if (streaming && sessionId) insertDraft(sessionId, (event.texts ?? []).join('\n\n'), event.images ?? []);
-      break;
-    case 'tool':
-    case 'tool_start': {
-      live = undefined;
-      const box = node('details', undefined, 'trace');
-      const command = event.args?.command ?? '';
-      const content = node('div', undefined, 'tool-output');
-      const summary = node('summary', undefined, 'tool-head');
-      const name = event.name ?? 'Tool';
-      const [firstLine, followingLine] = command.trim().split(/\r?\n/, 2);
-      const preview = firstLine ? `${name} ${firstLine}${followingLine !== undefined ? ' …' : ''}` : name;
-      const label = node('span', preview, 'tool-label');
-      label.title = preview;
+  function appendActivity(entry: HTMLElement) {
+    if (!activityEntries) {
+      const key = activityKey;
+      const entries: HTMLElement[] = [];
+      const toggle = node('button', undefined, 'activity-toggle');
       const disclosure = node('span', undefined, 'tool-disclosure');
       disclosure.append(templateIcon('chevron-icon'));
-      const mark = node('span', undefined, 'activity-icon');
-      mark.append(templateIcon(toolIcon(name, firstLine)));
-      const result = node('span', undefined, 'tool-result');
-      setToolResult(result, event.ok, event.status, event.type === 'tool_start');
-      summary.append(disclosure, mark, label, result);
-      const output = event.output ?? '';
-      box.append(summary);
-      if (command) {
-        const bar = node('div', '', 'code-bar');
-        bar.append(node('span', [state?.environment, name].filter(Boolean).join(' · ')), copyButton(command, 'Copy', 'Copy command'));
-        box.append(bar, node('pre', command, 'tool-input'));
-      }
-      box.append(content);
-      appendActivity(box);
-      showOutput(content, output);
-      if (event.type === 'tool_start') tool = { result, content, command, output };
-      break;
+      toggle.append(disclosure, node('span', 'Activity'));
+      toggle.setAttribute('type', 'button');
+      toggle.setAttribute('aria-expanded', String(!collapsedActivity.has(key)));
+      toggle.addEventListener('click', () => {
+        const collapsed = !collapsedActivity.has(key);
+        if (collapsed) collapsedActivity.add(key);
+        else collapsedActivity.delete(key);
+        toggle.setAttribute('aria-expanded', String(!collapsed));
+        for (const item of entries) item.hidden = collapsed;
+        updateLatest();
+      });
+      log.append(toggle);
+      activityEntries = entries;
     }
-    case 'tool_output':
-      if (tool && event.delta) {
-        tool.output = (tool.output + event.delta).slice(-6000);
-        showOutput(tool.content, tool.output);
-      }
-      break;
-    case 'tool_end':
-      if (tool) {
-        setToolResult(tool.result, event.ok, event.status, false);
-        if (event.output) showOutput(tool.content, event.output);
-        tool = undefined;
-      }
-      break;
-    case 'model_call':
-    case 'turn_end':
-    case 'idle':
-      live = undefined;
-      if (event.type === 'turn_end') {
-        const message = turnNotice(event);
-        if (message) {
-          const notice = node('p', message, event.status === 'interrupted' ? 'notice' : 'notice turn-error');
-          notice.setAttribute('role', 'status');
-          log.append(notice);
-        }
-      }
-      break;
-    case 'interrupt':
-      live = undefined;
-      log.append(node('p', 'Stopped', 'notice'));
-      break;
+    activityEntries.push(entry);
+    entry.hidden = collapsedActivity.has(activityKey);
+    log.append(entry);
   }
-}
 
-function showOutput(target: HTMLElement, text: string) {
-  target.hidden = !text;
-  const pre = target.querySelector('pre') ?? node('pre');
-  if (!pre.parentElement) target.append(pre);
-  const tail = text.slice(-6000);
-  pre.textContent = tail;
-  if (text.length > 6000) {
-    const more = node('button', 'Show full output', 'output-toggle');
-    more.title = 'Show all output reported by Freehand';
-    more.setAttribute('aria-expanded', 'false');
-    more.onclick = () => {
-      const expand = more.getAttribute('aria-expanded') !== 'true';
-      pre.textContent = expand ? text : tail;
-      more.textContent = expand ? 'Show less' : 'Show full output';
-      more.setAttribute('aria-expanded', String(expand));
+  function lineCounts(added: number, deleted: number) {
+    const counts = node('span', undefined, 'diff-counts');
+    counts.append(node('span', `+${added}`, 'tool-passed'), node('span', `−${deleted}`, 'tool-failed'));
+    return counts;
+  }
+
+  let latestUndo: HTMLButtonElement | undefined;
+  const undone = new Set<string>();
+  function updateUndo() {
+    const session = state?.conversation?.state;
+    if (!latestUndo || !session) return;
+    latestUndo.disabled = Boolean(state?.working || session.busy || session.elsewhere);
+  }
+
+  function renderChanges(event: FreehandEvent, existing?: HTMLElement) {
+    if (!event.commit) return;
+    const request = { type: 'changes', commit: event.commit, to: event.to } as const;
+    const card = existing ?? node('section', undefined, 'diff-card');
+    const expanded = card.querySelector('.diff-toggle')?.getAttribute('aria-expanded') === 'true';
+    const undo = existing?.querySelector<HTMLButtonElement>('.diff-undo') ?? document.createElement('button');
+    card.replaceChildren();
+    card.dataset.checkpoint = event.commit;
+    card.dataset.to = event.to ?? '';
+    const header = node('div', undefined, 'diff-header');
+    const review = node('button', undefined, 'diff-review');
+    review.setAttribute('aria-label', 'View changes');
+    review.addEventListener('click', () => host.postMessage(request));
+    const files = event.files ?? [];
+    const totals = node('div', undefined, 'diff-totals');
+    review.append(templateIcon('diff-icon'), totals, node('span', 'View changes', 'diff-caption'));
+    header.append(review);
+    if (!existing) {
+      if (latestUndo) latestUndo.hidden = true;
+      const n = [...turns].at(-1);
+      const commit = event.commit;
+      const session = sessionId;
+      undo.className = 'diff-undo secondary';
+      undo.append(templateIcon('rewind-icon'), 'Undo');
+      undo.hidden = n === undefined || !session || undone.has(session + ':' + commit);
+      undo.addEventListener('click', () => {
+        if (session && n !== undefined) host.postMessage({ type: 'undo', session, commit, n });
+      });
+      latestUndo = undo;
+      updateUndo();
+    }
+    header.append(undo);
+    card.append(header);
+    if (!existing) log.append(card);
+    if (!files.length) {
+      totals.textContent = 'Checkpoint changes';
+      return;
+    }
+    // Freehand journals at most 200 rows, even when the checkpoint is larger.
+    const label = !existing && files.length === 200 ? 'First 200 files' : `Changed ${files.length} ${files.length === 1 ? 'file' : 'files'}`;
+    let added = 0;
+    let deleted = 0;
+    const extra = node('div', undefined, 'diff-extra');
+    extra.hidden = !expanded;
+    for (const file of files) { added += file.added; deleted += file.deleted; }
+    totals.append(node('span', label), lineCounts(added, deleted));
+    let index = 0;
+    const more = node('button', '', 'diff-toggle');
+    function batch() {
+      more.remove();
+      const end = Math.min(index + 20, files.length);
+      while (index < end) {
+        const file = files[index++];
+        const row = node('button', undefined, 'diff-file');
+        row.title = file.path;
+        row.append(node('span', file.path, 'diff-path'),
+          file.binary ? node('span', 'Binary', 'diff-binary') : lineCounts(file.added, file.deleted));
+        row.addEventListener('click', () => host.postMessage({ ...request, path: file.path }));
+        extra.append(row);
+      }
+      if (index < files.length) {
+        more.textContent = `Show more · ${files.length - index} remaining`;
+        extra.append(more);
+      }
+    }
+    more.onclick = batch;
+    const toggle = node('button', '', 'icon-button diff-toggle');
+    toggle.append(templateIcon('chevron-icon'));
+    toggle.setAttribute('aria-label', 'Toggle changed files');
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.onclick = () => {
+      if (!index) batch();
+      extra.hidden = !extra.hidden;
+      toggle.setAttribute('aria-expanded', String(!extra.hidden));
+      updateLatest();
     };
-    target.replaceChildren(more, pre);
-  } else target.querySelector('button')?.remove();
-}
+    if (expanded) batch();
+    header.prepend(toggle);
+    card.append(extra);
+  }
 
-function toolIcon(name: string, command: string) {
-  if (/^(?:web_?search|search|glob|grep|find|list_files)$/i.test(name)
-    || /^(?:rg|grep|find|fd|git\s+grep)(?:\s|$)/.test(command)) return 'search-icon';
-  if (/^(?:apply_patch|edit|write|edit_file|write_file)$/i.test(name)
-    || /^apply_patch(?:\s|$)/.test(command)) return 'edit-icon';
-  if (/^(?:read|read_file)$/i.test(name)) return 'note-icon';
-  return 'terminal-icon';
-}
+  let badgeTimer: ReturnType<typeof setTimeout>;
+  function updateBadge() {
+    clearTimeout(badgeTimer);
+    const badge = byId('pane-activity');
+    const session = state?.conversation?.state;
+    const warn = state?.statusKind === 'warning';
+    const seconds = session?.since ? Math.max(0, Math.floor(Date.now() / 1000 - session.since)) : 0;
+    const time = seconds ? ` · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
+    badge.textContent = warn ? 'Error' : session?.busy ? `Working${time}` : unread ? 'Reply ready' : 'Ready';
+    badge.title = warn ? state?.status ?? '' : badge.textContent;
+    badge.className = warn ? 'warning' : session?.busy ? 'busy' : '';
+    if (paused && session?.busy && !document.hidden) badgeTimer = setTimeout(updateBadge, 1000);
+  }
+  let elapsedTimer: ReturnType<typeof setTimeout>;
+  function showElapsed() {
+    clearTimeout(elapsedTimer);
+    const session = state?.conversation?.state;
+    if (paused || signal.aborted || !session?.busy || !reply?.header || document.hidden) return;
+    const start = session.since || reply.start;
+    const elapsed = start ? Math.max(0, Math.floor(Date.now() / 1000 - start)) : 0;
+    const clock = start ? ` · ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}` : '';
+    reply.header.textContent = `${session.stopping ? 'Stopping' : 'Working'}${clock}`;
+    elapsedTimer = setTimeout(showElapsed, 1000);
+  }
+  document.addEventListener('visibilitychange', () => { showElapsed(); updateBadge(); }, { signal });
+  let reply: { n: number; header?: HTMLElement; model?: HTMLElement; start?: number; foot?: HTMLElement } | undefined;
 
-function setToolResult(target: HTMLElement, ok?: boolean, status?: string, running = false) {
-  target.replaceChildren();
-  if (!running && ok !== undefined) {
-    const word = ok ? 'Success' : 'Failed';
-    const mark = node('span', undefined, ok ? 'tool-outcome tool-passed' : 'tool-outcome tool-failed');
-    mark.setAttribute('role', 'img');
-    mark.setAttribute('aria-label', word);
-    mark.title = word;
-    mark.append(templateIcon(ok ? 'success-icon' : 'failure-icon'));
-    target.append(mark);
-  }
-  if (running) target.append(node('span', 'Running…'));
-  if (status && !/^(?:ok|success|failed)$/i.test(status)) target.append(node('span', status));
-}
-
-let following = true;
-let layoutFrame = 0;
-function scheduleLayout() {
-  if (!layoutFrame) layoutFrame = requestAnimationFrame(() => {
-    layoutFrame = 0;
-    if (sessionId && following) scrollToEnd();
-    updateLatest();
-  });
-}
-new ResizeObserver(scheduleLayout).observe(log);
-function nearBottom() { return main.scrollHeight - main.clientHeight - main.scrollTop < 50; }
-function scrollToEnd() { following = true; main.scrollTop = main.scrollHeight; }
-function updateLatest() { latest.hidden = !state?.connected || !state.conversation || nearBottom(); }
-main.addEventListener('scroll', () => { following = nearBottom(); updateLatest(); }, { passive: true });
-latest.addEventListener('click', () => { scrollToEnd(); updateLatest(); draft.focus({ preventScroll: true }); });
-function updateSend() {
-  const session = state?.conversation?.state;
-  send.disabled = !state?.streaming || state.working || sending || readingFiles > 0
-    || (!draft.value.trim() && !images.length && !files.length) || Boolean(session?.stopping || session?.elsewhere);
-  queueSend.disabled = send.disabled;
-}
-
-function saveDraft() {
-  if (!sessionId) return;
-  drafts.delete(sessionId);
-  if (draft.value) drafts.set(sessionId, draft.value);
-  persistDrafts();
-}
-
-function setComposerNotice(message: string) {
-  const notice = byId('composer-notice');
-  notice.hidden = !message;
-  notice.textContent = message;
-}
-
-function previewImage(item: FreehandImage) {
-  const dialog = byId<HTMLDialogElement>('image-preview');
-  const image = dialog.querySelector('img')!;
-  const type = item.data.startsWith('/9j/') ? 'jpeg' : item.data.startsWith('R0lG') ? 'gif'
-    : item.data.startsWith('UklG') ? 'webp' : 'png';
-  image.alt = item.name;
-  image.src = `data:image/${type};base64,${item.data}`;
-  image.onclick = () => image.classList.toggle('zoom');
-  dialog.onclose = () => { image.removeAttribute('src'); image.classList.remove('zoom'); };
-  dialog.showModal();
-}
-
-function renderAttachments() {
-  const list = byId('attachments');
-  list.replaceChildren();
-  list.hidden = !images.length && !files.length;
-  for (const item of [...images, ...files]) {
-    if ('data' in item) {
-      const preview = document.createElement('button');
-      preview.type = 'button';
-      preview.className = 'secondary';
-      preview.textContent = 'View';
-      preview.title = item.name;
-      preview.onclick = () => previewImage(item);
-      list.append(preview);
-    }
-    const chip = node('button', `${item.name} ×`, 'secondary attachment');
-    chip.setAttribute('type', 'button');
-    chip.setAttribute('aria-label', `Remove ${item.name}`);
-    chip.title = 'path' in item ? `Local file reference: ${item.path}` : 'text' in item ? 'Text contents' : 'Image';
-    chip.addEventListener('click', () => {
-      images = images.filter(image => image !== item);
-      files = files.filter(file => file !== item);
-      renderAttachments();
-      updateSend();
-    });
-    list.append(chip);
-  }
-}
-
-function renderQueue(session: FreehandSessionState) {
-  const list = byId('queued');
-  list.replaceChildren();
-  list.hidden = !session.queued_messages?.length;
-  for (const queued of session.queued_messages ?? []) {
-    const chip = node('button', `Take back ${queued.mode === 'steer' ? 'steer' : 'queued message'}`, 'secondary attachment');
-    chip.setAttribute('type', 'button');
-    chip.title = queued.text;
-    chip.addEventListener('click', () => host.postMessage({ type: 'withdraw', id: queued.id }));
-    list.append(chip);
-  }
-}
-
-function insertDraft(id: string, text: string, attachments: FreehandImage[]) {
-  const active = id === sessionId;
-  const previous = active ? draft.value : drafts.get(id) ?? '';
-  const value = [previous, text].filter(Boolean).join('\n\n');
-  const nextImages = [...(active ? images : draftImages.get(id) ?? []), ...attachments];
-  if (active) {
-    draft.value = value;
-    images = nextImages;
-    renderAttachments();
-    saveDraft();
-    updateSend();
-    draft.focus();
-  } else {
-    drafts.set(id, value);
-    draftImages.set(id, nextImages);
-    persistDrafts();
-  }
-}
-
-function addAttachments(id: string, addedImages: FreehandImage[], addedFiles: FreehandFile[]) {
-  const active = id === sessionId;
-  const prevFiles = active ? files : draftFiles.get(id) ?? [];
-  const imageCount = (active ? images : draftImages.get(id) ?? []).length;
-  const nextFiles = [...prevFiles, ...addedFiles].slice(0, 20);
-  draftFiles.set(id, nextFiles);
-  if (active) files = nextFiles;
-  insertDraft(id, '', addedImages.slice(0, Math.max(0, 8 - imageCount)));
-  if (active && (prevFiles.length + addedFiles.length > 20 || imageCount + addedImages.length > 8)) {
-    setComposerNotice('Up to 20 files and eight images can go with one message.');
-  }
-}
-
-async function attachDroppedFiles(picked: File[]) {
-  const id = sessionId;
-  if (!id || !picked.length) return;
-  setComposerNotice('');
-  const addedImages: FreehandImage[] = [];
-  const addedFiles: FreehandFile[] = [];
-  const unsupported: string[] = [];
-  readingFiles++;
-  updateSend();
-  try {
-    for (const file of picked.slice(0, 28)) {
-      const name = file.name.slice(0, 255);
-      try {
-        if (/^image\/(?:png|jpeg|gif|webp)$/.test(file.type) && file.size <= MAX_IMAGE_BYTES) {
-          const data = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(',')[1]);
-            reader.onerror = reject;
-            reader.readAsDataURL(file);
-          });
-          addedImages.push({ name, data });
-        } else {
-          const text = !file.type.startsWith('image/') && file.size <= MAX_TEXT_BYTES
-            ? decodeText(new Uint8Array(await file.arrayBuffer())) : undefined;
-          if (text === undefined) unsupported.push(name);
-          else addedFiles.push({ name, text });
-        }
-      } catch { unsupported.push(name); }
-    }
-    if (addedImages.length || addedFiles.length) addAttachments(id, addedImages, addedFiles);
-    if (unsupported.length && sessionId === id) setComposerNotice(`Use the paperclip to attach a local reference for ${unsupported.join(', ')}.`);
-  } finally { readingFiles--; updateSend(); }
-}
-
-function mention() { return /(^|\s)@([^\s@]*)$/.exec(draft.value.slice(0, draft.selectionStart)); }
-function slash() { return /^\/([\w-]*)$/.exec(draft.value.slice(0, draft.selectionStart)); }
-
-function composerActions(): { name: string; description: string; run: () => void }[] {
-  const session = state?.conversation?.state;
-  if (!session) return [];
-  const last = [...turns].at(-1);
-  const openModel = () => modelCard.showPopover();
-  return [
-    { name: 'new', description: 'Start a new chat', run: () => host.postMessage({ type: 'new' }) },
-    { name: 'model', description: 'Choose a model', run: openModel },
-    { name: 'skills', description: 'Manage skills', run: () => preferences.open('skills') },
-    { name: 'mcp', description: 'Manage MCP servers', run: () => preferences.open('mcp') },
-    { name: 'export', description: 'Save this chat as Markdown', run: () => host.postMessage({ type: 'export', id: session.id, format: 'md' }) },
-    { name: 'tasks', description: 'Activity and token usage', run: () => preferences.open('tasks') },
-    { name: 'settings', description: 'Freehand settings', run: () => preferences.open('connections') },
-    { name: 'effort', description: 'Choose reasoning effort', run: openModel },
-    { name: 'diff', description: 'Review checkpoint changes', run: () => host.postMessage({ type: 'changes' }) },
-    { name: 'rename', description: 'Rename this chat', run: () => host.postMessage({ type: 'rename', id: session.id }) },
-    { name: 'pin', description: 'Toggle this chat’s pin', run: () => host.postMessage({ type: 'pin', id: session.id, pinned: !session.pinned }) },
-    { name: 'archive', description: 'Toggle the archive status', run: () => host.postMessage({ type: 'archive', id: session.id, archived: !session.archived }) },
-    ...(last === undefined ? [] : [{ name: 'rewind', description: 'Review a rewind to the last message', run: () => host.postMessage({ type: 'rewind', n: last }) } as const]),
-  ];
-}
-
-function renderSlash() {
-  const current = slash();
-  if (!current) return;
-  const list = byId('file-results');
-  list.replaceChildren();
-  const partial = current[1].toLowerCase();
-  const local = composerActions();
-  const remote = (slashCommands ?? []).filter(command => !local.some(action => action.name === command.name));
-  for (const command of [...local, ...remote].filter(option => option.name.toLowerCase().startsWith(partial)).slice(0, 15)) {
-    const choice = document.createElement('button');
-    choice.type = 'button';
-    choice.className = 'choice';
-    choice.append(node('span', `/${command.name}`), node('small', command.description));
-    choice.addEventListener('click', () => {
-      if (!slash()) return;
-      list.hidden = true;
-      draft.setRangeText('run' in command ? '' : `/${command.name} `, 0, draft.selectionEnd, 'end');
-      saveDraft();
-      updateSend();
-      if ('run' in command && typeof command.run === 'function') command.run();
-      else draft.focus();
-    });
-    list.append(choice);
-  }
-  updateSuggestions();
-}
-
-function updateSuggestions() {
-  const list = byId('file-results');
-  const choices = [...list.querySelectorAll<HTMLButtonElement>('button')];
-  list.hidden = !choices.length;
-  suggestionIndex = Math.max(0, Math.min(choices.length - 1, suggestionIndex));
-  choices.forEach((choice, index) => choice.classList.toggle('suggested', index === suggestionIndex));
-}
-
-function renderFiles(query: string, files: string[]) {
-  const list = byId('file-results');
-  list.replaceChildren();
-  list.hidden = !files.length;
-  for (const name of files.slice(0, 12)) {
-    const choice = node('button', name, 'choice');
-    choice.setAttribute('type', 'button');
-    choice.addEventListener('click', () => {
-      if (mention()?.[2] !== query) return;
-      const reference = quotePath(name);
-      draft.setRangeText(`${reference} `, draft.selectionStart - query.length - 1, draft.selectionEnd, 'end');
-      list.hidden = true;
-      draft.focus();
-      saveDraft();
-      updateSend();
-    });
-    list.append(choice);
-  }
-  updateSuggestions();
-}
-
-byId('attach').addEventListener('click', () => host.postMessage({ type: 'attachFiles' }));
-draft.addEventListener('paste', event => {
-  const files = Array.from(event.clipboardData?.files ?? []);
-  if (files.length && !event.clipboardData?.getData('text/plain')) event.preventDefault();
-  void attachDroppedFiles(files);
-});
-draft.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); });
-draft.addEventListener('drop', event => {
-  const files = Array.from(event.dataTransfer?.files ?? []);
-  if (files.length) { event.preventDefault(); void attachDroppedFiles(files); }
-});
-draft.addEventListener('input', () => {
-  saveDraft();
-  updateSend();
-  clearTimeout(filesTimer);
-  slashDismissed = false;
-  suggestionIndex = 0;
-  byId('file-results').hidden = true;
-  if (slash()) {
-    renderSlash();
-    if (!slashCommands && !slashLoading) {
-      slashLoading = true;
-      host.postMessage({ type: 'commands' });
-    }
-    return;
-  }
-  const current = mention();
-  if (current && current[2].length <= 250) filesTimer = setTimeout(() => host.postMessage({ type: 'files', query: current[2] }), 130);
-});
-draft.addEventListener('keydown', event => {
-  if (event.isComposing) return;
-  const suggestions = byId('file-results');
-  if (!suggestions.hidden && !event.ctrlKey && !event.shiftKey && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(event.key)) {
-    event.preventDefault();
-    if (event.key === 'Enter' || event.key === 'Tab') suggestions.querySelectorAll('button')[suggestionIndex]?.click();
-    else {
-      suggestionIndex += event.key === 'ArrowDown' ? 1 : -1;
-      updateSuggestions();
-      suggestions.querySelector('.suggested')?.scrollIntoView({ block: 'nearest' });
-    }
-  } else if (event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault();
-    submit(event.ctrlKey ? 'queue' : 'steer');
-  } else if (event.key === 'Escape') {
-    slashDismissed = true;
-    byId('file-results').hidden = true;
-  }
-});
-function submit(mode: 'steer' | 'queue') {
-  if (send.disabled) return;
-  if (images.length > 8) { setComposerNotice('Remove images until at most eight remain.'); return; }
-  if (draft.value.length > MAX_MESSAGE_CHARS) { setComposerNotice('Reduce the message to 100,000 characters.'); return; }
-  if (messageWithFiles(draft.value, files).length > MAX_MESSAGE_WITH_FILES) {
-    setComposerNotice('Remove some text attachments to stay within the message limit.'); return;
-  }
-  const action = mode === 'steer' ? composerActions().find(item => `/${item.name}` === draft.value.toLowerCase()) : undefined;
-  if (action) {
-    draft.value = '';
-    byId('file-results').hidden = true;
-    saveDraft();
-    updateSend();
-    action.run();
-    return;
-  }
-  sending = true;
-  pendingImages = [...images];
-  pendingFiles = [...files];
-  updateSend();
-  host.postMessage({ type: 'send', text: draft.value.trim(), mode, images: pendingImages, files: pendingFiles });
-}
-draft.form?.addEventListener('submit', event => {
-  event.preventDefault();
-  submit('steer');
-});
-queueSend.addEventListener('click', () => submit('queue'));
-
-window.addEventListener('message', ({ data }) => {
-  if (data.type === 'replyImage') {
-    const item = imageJobs.get(data.seq);
-    imageJobs.delete(data.seq);
-    if (item?.isConnected && data.id === sessionId) showImage(item, data.url);
-    else if (item?.isConnected && data.id === rendered?.state.id) visibleImages.observe(item);
-    requestImages();
-  }
-  if (data.type === 'preview' && data.id === sessionId) previewImage(data.image);
-  if (data.type === 'state') renderState(data.state);
-  if (data.type === 'patch') {
-    const patch = data.patch;
-    if (patch.conversation && state?.conversation) patch.conversation.history = state.conversation.history;
-    renderState({ revision: 0, ...state, ...patch });
-  }
-  if (data.type === 'modelsChanged') {
-    profileTime = modelsAt = 0; profileRequest++; profiles = []; modelResults = undefined; modelLoading = false;
-    loadModels();
-  }
-  if (data.type === 'models' && data.session === sessionId) {
-    modelError = data.error ?? '';
-    modelLoading = false;
-    if (!data.error) {
-      modelResults = { models: data.models, efforts: data.efforts };
-      modelsAt = Date.now();
-    }
-    if (modelCard.matches(':popover-open')) renderModels();
-  }
-  if (data.type === 'projects') {
-    if (data.open && !projectCard.matches(':popover-open')) {
-      projectAnchor = byId('new');
-      projectCard.showPopover();
-    }
-    projectOptions = data.choices;
-    projectError = data.error ?? '';
-    renderProjects();
-    positionPickers();
-  }
-  if (data.type === 'commands' && data.session === sessionId) {
-    slashCommands = data.commands ?? [];
-    slashLoading = false;
-    if (!slashDismissed && slash()) renderSlash();
-  }
-  if (data.type === 'attach') {
-    addAttachments(data.session, data.images, data.files);
-    if (data.session === sessionId && (data.failures.length || data.truncated)) {
-      setComposerNotice(data.failures.length ? `Could not attach ${data.failures.join(', ')}.` : 'Only the first 20 selected files were read.');
-    }
-  }
-  if (data.type === 'search' && data.query === filter.value.trim() && (archiveMode || data.query)) {
-    searchResult = data;
-    renderSessions(state?.overview);
-  }
-  if (data.type === 'sessionsChanged' && (archiveMode || filter.value.trim())) querySessions();
-  if (data.type === 'files' && mention()?.[2] === data.query) {
-    if (data.error) setComposerNotice(data.error);
-    else renderFiles(data.query, data.results);
-  }
-  if (data.type === 'insertDraft') insertDraft(data.session, data.text ?? '', data.images ?? []);
-  if (data.type === 'sourceLocated') {
-    sourcePaths.set(data.reference, data.path);
-    log.querySelectorAll<HTMLButtonElement>('.source-link').forEach(button => {
-      if (button.dataset.sourceReference === data.reference) button.title = data.path;
-    });
-  }
-  if (data.type === 'undone') {
-    undone.add(data.id + ':' + data.commit);
-    if (sessionId === data.id && latestUndo && latestUndo.closest<HTMLElement>('.diff-card')?.dataset.checkpoint === data.commit) {
-      latestUndo.hidden = true;
-    }
-  }
-  if (data.type === 'fullSummary' && data.id === sessionId) {
-    for (const card of log.querySelectorAll<HTMLElement>('.diff-card')) {
-      if (card.dataset.checkpoint === data.commit && card.dataset.to === data.to) renderChanges(data, card);
-    }
-  }
-  if (data.type === 'event' && data.id === sessionId) {
-    renderEvent(data.event, true);
-    scheduleLayout();
-  }
-  if (data.type === 'copied') {
-    const button = copying.get(data.id);
-    copying.delete(data.id);
-    if (button) {
-      const feedback = data.ok ? 'Copied' : 'Copy failed';
-      const description = button.getAttribute('aria-label')!;
-      if (button.dataset.label) button.textContent = feedback;
-      else {
-        button.replaceChildren(templateIcon(data.ok ? 'success-icon' : 'failure-icon'));
-        button.setAttribute('aria-label', feedback);
-        button.title = feedback;
+  function answerActions(target: HTMLElement, text: string, at?: number, modelId?: string) {
+    const foot = node('div', undefined, 'reply-actions');
+    foot.append(copyButton(text, 'Copy', 'Copy reply'));
+    const id = sessionId;
+    if (reply && id) {
+      const { n, start } = reply;
+      reply.foot?.remove();
+      reply.foot = foot;
+      const branch = document.createElement('button');
+      branch.className = 'secondary';
+      branch.textContent = 'Branch';
+      branch.title = 'Continue in a new chat sharing the same files';
+      branch.onclick = () => host.postMessage({ type: 'branch', id, n });
+      foot.append(branch);
+      if (at && start && at >= start) {
+        const elapsed = Math.round(at - start);
+        if (reply.header) reply.header.textContent = elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`;
       }
-      setTimeout(() => {
-        if (button.dataset.label) button.textContent = button.dataset.label;
-        else {
-          button.replaceChildren(templateIcon('copy-icon'));
-          button.setAttribute('aria-label', description);
-          button.title = description;
+    }
+    if (modelId && reply?.model) reply.model.textContent = modelLabel(modelId);
+    target.append(foot);
+  }
+
+  function renderEvent(event: FreehandEvent, streaming: boolean, later = false) {
+    if (streaming) rendered = undefined;
+    switch (event.type) {
+      case 'user': {
+        if (event.n !== undefined && turns.has(event.n)) return;
+        if (event.n !== undefined) {
+          turns.add(event.n);
+          reply = { n: event.n, start: event.at };
         }
-        button.disabled = false;
-      }, 1100);
+        if (latestUndo) latestUndo.hidden = true;
+        latestUndo = undefined;
+        live = undefined;
+        activityEntries = undefined;
+        userMessages++;
+        activityKey = event.n === undefined ? `message-${userMessages}` : `turn-${event.n}`;
+        if (streaming) collapsedActivity.delete(activityKey);
+        if (log.firstElementChild?.classList.contains('empty')) log.firstElementChild.remove();
+        const user = node('article', undefined, 'message user');
+        const heading = node('div', undefined, 'message-head');
+        heading.append(node('strong', 'You', 'author'));
+        if (event.n !== undefined) {
+          const n = event.n;
+          const rewind = document.createElement('button');
+          rewind.className = 'icon-button';
+          rewind.type = 'button';
+          rewind.title = 'Rewind to before this message';
+          rewind.setAttribute('aria-label', 'Rewind');
+          rewind.append(templateIcon('rewind-icon'));
+          rewind.addEventListener('click', () => host.postMessage({ type: 'rewind', n }));
+          heading.append(rewind);
+        }
+        user.append(heading, node('div', event.text ?? ''));
+        const id = sessionId;
+        if (id) for (const picture of event.pictures ?? []) {
+          const preview = document.createElement('button');
+          preview.className = 'secondary attachment';
+          preview.textContent = 'View · ' + picture;
+          preview.onclick = () => host.postMessage({ type: 'preview', id, picture });
+          user.append(preview);
+        }
+        if (event.at && Number.isFinite(event.at)) user.dataset.time = messageTime.format(event.at * 1000);
+        log.append(user);
+        if (reply && event.n !== undefined) {
+          const heading = node('div', '', 'turn-heading');
+          reply.header = node('small');
+          reply.model = node('small', streaming ? state?.conversation?.state.model : undefined);
+          heading.append(templateIcon('brand-icon'), node('strong', 'Freehand'), reply.model, reply.header);
+          log.append(heading);
+          if (streaming) showElapsed();
+        }
+        outline.changed();
+        break;
+      }
+      case 'assistant':
+      case 'finish': {
+        const text = event.text ?? event.summary ?? '';
+        if (!text.trim()) break;
+        const target = live?.type === 'text' && live.text === text ? live.node : node('article', undefined, 'message');
+        formatMessage(target, text, later);
+        if (!streaming) answerActions(target, text, event.at, event.replyModel);
+        if (!target.isConnected) log.append(target);
+        live = undefined;
+        break;
+      }
+      case 'thought':
+      case 'reasoning':
+      case 'text': {
+        const type = event.type === 'text' ? 'text' : 'reasoning';
+        const delta = event.delta ?? event.text;
+        if (!delta) return;
+        if (!live || live.type !== type || (type === 'text' && !streaming)) {
+          const content = type === 'text' ? node('article', undefined, 'message') : node('div', undefined, 'reasoning-copy');
+          if (type === 'reasoning') {
+            const entry = node('div', undefined, 'trace reasoning-entry');
+            entry.append(templateIcon('note-icon'), content);
+            appendActivity(entry);
+          } else log.append(content);
+          live = { type, node: content, text: '' };
+        }
+        const separate = type === 'reasoning' && live.text && (live.boundary || !streaming);
+        live.text = separate ? `${live.text.trimEnd()}\n\n${delta.trimStart()}` : live.text + delta;
+        live.boundary = false;
+        if (!streaming) formatMessage(live.node, live.text, later);
+        else if (!live.rendering) {
+          const block = live;
+          block.rendering = true;
+          requestAnimationFrame(() => {
+            block.rendering = false;
+            if (paused || !block.node.isConnected) return;
+            renderMarkdown(block.node, block.text);
+            scheduleLayout();
+          });
+        }
+        break;
+      }
+      case 'block_end':
+        if (live?.type === 'reasoning') live.boundary = true;
+        break;
+      case 'changes':
+        renderChanges(event);
+        break;
+      case 'returned':
+        if (streaming && sessionId) insertDraft(sessionId, (event.texts ?? []).join('\n\n'), event.images ?? []);
+        break;
+      case 'tool':
+      case 'tool_start': {
+        live = undefined;
+        const box = node('details', undefined, 'trace');
+        const command = event.args?.command ?? '';
+        const content = node('div', undefined, 'tool-output');
+        const summary = node('summary', undefined, 'tool-head');
+        const name = event.name ?? 'Tool';
+        const [firstLine, followingLine] = command.trim().split(/\r?\n/, 2);
+        const preview = firstLine ? `${name} ${firstLine}${followingLine !== undefined ? ' …' : ''}` : name;
+        const label = node('span', preview, 'tool-label');
+        label.title = preview;
+        const disclosure = node('span', undefined, 'tool-disclosure');
+        disclosure.append(templateIcon('chevron-icon'));
+        const mark = node('span', undefined, 'activity-icon');
+        mark.append(templateIcon(toolIcon(name, firstLine)));
+        const result = node('span', undefined, 'tool-result');
+        setToolResult(result, event.ok, event.status, event.type === 'tool_start');
+        summary.append(disclosure, mark, label, result);
+        const output = event.output ?? '';
+        box.append(summary);
+        if (command) {
+          const bar = node('div', '', 'code-bar');
+          bar.append(node('span', [state?.environment, name].filter(Boolean).join(' · ')), copyButton(command, 'Copy', 'Copy command'));
+          box.append(bar, node('pre', command, 'tool-input'));
+        }
+        box.append(content);
+        appendActivity(box);
+        showOutput(content, output);
+        if (event.type === 'tool_start') tool = { result, content, command, output };
+        break;
+      }
+      case 'tool_output':
+        if (tool && event.delta) {
+          tool.output = (tool.output + event.delta).slice(-6000);
+          showOutput(tool.content, tool.output);
+        }
+        break;
+      case 'tool_end':
+        if (tool) {
+          setToolResult(tool.result, event.ok, event.status, false);
+          if (event.output) showOutput(tool.content, event.output);
+          tool = undefined;
+        }
+        break;
+      case 'model_call':
+      case 'turn_end':
+      case 'idle':
+        live = undefined;
+        if (event.type === 'turn_end') {
+          const message = turnNotice(event);
+          if (message) {
+            const notice = node('p', message, event.status === 'interrupted' ? 'notice' : 'notice turn-error');
+            notice.setAttribute('role', 'status');
+            log.append(notice);
+          }
+        }
+        break;
+      case 'interrupt':
+        live = undefined;
+        log.append(node('p', 'Stopped', 'notice'));
+        break;
     }
   }
-  if (data.type === 'sent' || data.type === 'sendFailed') {
-    if (data.type === 'sent') {
-      if (draft.value.trim() === data.text) draft.value = '';
-      images = images.filter(image => !pendingImages.includes(image));
-      files = files.filter(file => !pendingFiles.includes(file));
+
+  function showOutput(target: HTMLElement, text: string) {
+    target.hidden = !text;
+    const pre = target.querySelector('pre') ?? node('pre');
+    if (!pre.parentElement) target.append(pre);
+    const tail = text.slice(-6000);
+    pre.textContent = tail;
+    if (text.length > 6000) {
+      const more = node('button', 'Show full output', 'output-toggle');
+      more.title = 'Show all output reported by Freehand';
+      more.setAttribute('aria-expanded', 'false');
+      more.onclick = () => {
+        const expand = more.getAttribute('aria-expanded') !== 'true';
+        pre.textContent = expand ? text : tail;
+        more.textContent = expand ? 'Show less' : 'Show full output';
+        more.setAttribute('aria-expanded', String(expand));
+      };
+      target.replaceChildren(more, pre);
+    } else target.querySelector('button')?.remove();
+  }
+
+  function toolIcon(name: string, command: string) {
+    if (/^(?:web_?search|search|glob|grep|find|list_files)$/i.test(name)
+      || /^(?:rg|grep|find|fd|git\s+grep)(?:\s|$)/.test(command)) return 'search-icon';
+    if (/^(?:apply_patch|edit|write|edit_file|write_file)$/i.test(name)
+      || /^apply_patch(?:\s|$)/.test(command)) return 'edit-icon';
+    if (/^(?:read|read_file)$/i.test(name)) return 'note-icon';
+    return 'terminal-icon';
+  }
+
+  function setToolResult(target: HTMLElement, ok?: boolean, status?: string, running = false) {
+    target.replaceChildren();
+    if (!running && ok !== undefined) {
+      const word = ok ? 'Success' : 'Failed';
+      const mark = node('span', undefined, ok ? 'tool-outcome tool-passed' : 'tool-outcome tool-failed');
+      mark.setAttribute('role', 'img');
+      mark.setAttribute('aria-label', word);
+      mark.title = word;
+      mark.append(templateIcon(ok ? 'success-icon' : 'failure-icon'));
+      target.append(mark);
+    }
+    if (running) target.append(node('span', 'Running…'));
+    if (status && !/^(?:ok|success|failed)$/i.test(status)) target.append(node('span', status));
+  }
+
+  let following = true;
+  let layoutFrame = 0;
+  function scheduleLayout() {
+    if (!layoutFrame) layoutFrame = requestAnimationFrame(() => {
+      layoutFrame = 0;
+      if (sessionId && following && !paused) scrollToEnd();
+      updateLatest();
+    });
+  }
+  const sizeObserver = new ResizeObserver(scheduleLayout);
+  sizeObserver.observe(log);
+  sizeObserver.observe(main);
+  function nearBottom() { return main.scrollHeight - main.clientHeight - main.scrollTop < 50; }
+  function scrollToEnd() { following = true; main.scrollTop = main.scrollHeight; }
+  function updateLatest() { latest.hidden = !state?.connected || !state.conversation || nearBottom(); }
+  main.addEventListener('scroll', () => { if (!paused) { following = nearBottom(); updateLatest(); } }, { passive: true });
+  latest.addEventListener('click', () => { scrollToEnd(); updateLatest(); draft.focus({ preventScroll: true }); });
+  function updateSend() {
+    const session = state?.conversation?.state;
+    send.disabled = !state?.streaming || state.working || sending || readingFiles > 0
+      || (!draft.value.trim() && !images.length && !files.length) || Boolean(session?.stopping || session?.elsewhere);
+    queueSend.disabled = send.disabled;
+  }
+
+  function saveDraft(defer = false) {
+    if (!sessionId) return;
+    drafts.delete(sessionId);
+    if (draft.value) drafts.set(sessionId, draft.value);
+    if (!defer) return persistDrafts();
+    draftTimer ??= setTimeout(persistDrafts, 200);
+  }
+
+  function setComposerNotice(message: string) {
+    const notice = byId('composer-notice');
+    notice.hidden = !message;
+    notice.textContent = message;
+  }
+
+  function previewImage(item: FreehandImage) {
+    const dialog = byId<HTMLDialogElement>('image-preview');
+    const image = dialog.querySelector('img')!;
+    const type = item.data.startsWith('/9j/') ? 'jpeg' : item.data.startsWith('R0lG') ? 'gif'
+      : item.data.startsWith('UklG') ? 'webp' : 'png';
+    image.alt = item.name;
+    image.src = `data:image/${type};base64,${item.data}`;
+    image.onclick = () => image.classList.toggle('zoom');
+    dialog.onclose = () => { image.removeAttribute('src'); image.classList.remove('zoom'); };
+    dialog.showModal();
+  }
+
+  function renderAttachments() {
+    const list = byId('attachments');
+    list.replaceChildren();
+    list.hidden = !images.length && !files.length;
+    for (const item of [...images, ...files]) {
+      if ('data' in item) {
+        const preview = document.createElement('button');
+        preview.type = 'button';
+        preview.className = 'secondary';
+        preview.textContent = 'View';
+        preview.title = item.name;
+        preview.onclick = () => previewImage(item);
+        list.append(preview);
+      }
+      const chip = node('button', `${item.name} ×`, 'secondary attachment');
+      chip.setAttribute('type', 'button');
+      chip.setAttribute('aria-label', `Remove ${item.name}`);
+      chip.title = 'path' in item ? `Local file reference: ${item.path}` : 'text' in item ? 'Text contents' : 'Image';
+      chip.addEventListener('click', () => {
+        images = images.filter(image => image !== item);
+        files = files.filter(file => file !== item);
+        renderAttachments();
+        updateSend();
+      });
+      list.append(chip);
+    }
+  }
+
+  function renderQueue(session: FreehandSessionState) {
+    const list = byId('queued');
+    list.replaceChildren();
+    list.hidden = !session.queued_messages?.length;
+    for (const queued of session.queued_messages ?? []) {
+      const chip = node('button', `Take back ${queued.mode === 'steer' ? 'steer' : 'queued message'}`, 'secondary attachment');
+      chip.setAttribute('type', 'button');
+      chip.title = queued.text;
+      chip.addEventListener('click', () => host.postMessage({ type: 'withdraw', id: queued.id }));
+      list.append(chip);
+    }
+  }
+
+  function insertDraft(id: string, text: string, attachments: FreehandImage[]) {
+    const active = id === sessionId;
+    const previous = active ? draft.value : drafts.get(id) ?? '';
+    const value = [previous, text].filter(Boolean).join('\n\n');
+    const nextImages = [...(active ? images : draftImages.get(id) ?? []), ...attachments];
+    if (active) {
+      draft.value = value;
+      images = nextImages;
       renderAttachments();
       saveDraft();
+      updateSend();
+      if (controls.active() && !paused) draft.focus();
+    } else {
+      drafts.set(id, value);
+      draftImages.set(id, nextImages);
+      persistDrafts();
     }
-    pendingImages = [];
-    pendingFiles = [];
-    sending = false;
-    updateSend();
   }
-  if (data.type === 'focus') draft.focus();
-  if (data.type === 'find') find.open();
-});
-host.postMessage({ type: 'ready' });
+
+  function addAttachments(id: string, addedImages: FreehandImage[], addedFiles: FreehandFile[]) {
+    const active = id === sessionId;
+    const prevFiles = active ? files : draftFiles.get(id) ?? [];
+    const imageCount = (active ? images : draftImages.get(id) ?? []).length;
+    const nextFiles = [...prevFiles, ...addedFiles].slice(0, 20);
+    draftFiles.set(id, nextFiles);
+    if (active) files = nextFiles;
+    insertDraft(id, '', addedImages.slice(0, Math.max(0, 8 - imageCount)));
+    if (active && (prevFiles.length + addedFiles.length > 20 || imageCount + addedImages.length > 8)) {
+      setComposerNotice('Up to 20 files and eight images can go with one message.');
+    }
+  }
+
+  async function attachDroppedFiles(picked: File[]) {
+    const id = sessionId;
+    if (!id || !picked.length) return;
+    setComposerNotice('');
+    const addedImages: FreehandImage[] = [];
+    const addedFiles: FreehandFile[] = [];
+    const unsupported: string[] = [];
+    readingFiles++;
+    updateSend();
+    try {
+      for (const file of picked.slice(0, 28)) {
+        const name = file.name.slice(0, 255);
+        try {
+          if (/^image\/(?:png|jpeg|gif|webp)$/.test(file.type) && file.size <= MAX_IMAGE_BYTES) {
+            const data = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result).split(',')[1]);
+              reader.onerror = reject;
+              reader.readAsDataURL(file);
+            });
+            addedImages.push({ name, data });
+          } else {
+            const text = !file.type.startsWith('image/') && file.size <= MAX_TEXT_BYTES
+              ? decodeText(new Uint8Array(await file.arrayBuffer())) : undefined;
+            if (text === undefined) unsupported.push(name);
+            else addedFiles.push({ name, text });
+          }
+        } catch { unsupported.push(name); }
+      }
+      if (addedImages.length || addedFiles.length) addAttachments(id, addedImages, addedFiles);
+      if (unsupported.length && sessionId === id) setComposerNotice(`Use the paperclip to attach a local reference for ${unsupported.join(', ')}.`);
+    } finally { readingFiles--; updateSend(); }
+  }
+
+  function mention() { return /(^|\s)@([^\s@]*)$/.exec(draft.value.slice(0, draft.selectionStart)); }
+  function slash() { return /^\/([\w-]*)$/.exec(draft.value.slice(0, draft.selectionStart)); }
+
+  function composerActions(): { name: string; description: string; run: () => void }[] {
+    const session = state?.conversation?.state;
+    if (!session) return [];
+    const last = [...turns].at(-1);
+    const openModel = () => modelCard.showPopover();
+    return [
+      { name: 'new', description: 'Start a new chat', run: () => host.postMessage({ type: 'new' }) },
+      { name: 'model', description: 'Choose a model', run: openModel },
+      { name: 'skills', description: 'Manage skills', run: () => preferences.open('skills') },
+      { name: 'mcp', description: 'Manage MCP servers', run: () => preferences.open('mcp') },
+      { name: 'export', description: 'Save this chat as Markdown', run: () => host.postMessage({ type: 'export', id: session.id, format: 'md' }) },
+      { name: 'tasks', description: 'Activity and token usage', run: () => preferences.open('tasks') },
+      { name: 'settings', description: 'Freehand settings', run: () => preferences.open('connections') },
+      { name: 'effort', description: 'Choose reasoning effort', run: openModel },
+      { name: 'diff', description: 'Review checkpoint changes', run: () => host.postMessage({ type: 'changes' }) },
+      { name: 'rename', description: 'Rename this chat', run: () => host.postMessage({ type: 'rename', id: session.id }) },
+      { name: 'pin', description: 'Toggle this chat’s pin', run: () => host.postMessage({ type: 'pin', id: session.id, pinned: !session.pinned }) },
+      { name: 'archive', description: 'Toggle the archive status', run: () => host.postMessage({ type: 'archive', id: session.id, archived: !session.archived }) },
+      ...(last === undefined ? [] : [{ name: 'rewind', description: 'Review a rewind to the last message', run: () => host.postMessage({ type: 'rewind', n: last }) } as const]),
+    ];
+  }
+
+  function renderSlash() {
+    const current = slash();
+    if (!current) return;
+    const list = byId('file-results');
+    list.replaceChildren();
+    const partial = current[1].toLowerCase();
+    const local = composerActions();
+    const remote = (slashCommands ?? []).filter(command => !local.some(action => action.name === command.name));
+    for (const command of [...local, ...remote].filter(option => option.name.toLowerCase().startsWith(partial)).slice(0, 15)) {
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      choice.className = 'choice';
+      choice.append(node('span', `/${command.name}`), node('small', command.description));
+      choice.addEventListener('click', () => {
+        if (!slash()) return;
+        list.hidden = true;
+        draft.setRangeText('run' in command ? '' : `/${command.name} `, 0, draft.selectionEnd, 'end');
+        saveDraft();
+        updateSend();
+        if ('run' in command && typeof command.run === 'function') command.run();
+        else draft.focus();
+      });
+      list.append(choice);
+    }
+    updateSuggestions();
+  }
+
+  function updateSuggestions() {
+    const list = byId('file-results');
+    const choices = [...list.querySelectorAll<HTMLButtonElement>('button')];
+    list.hidden = !choices.length;
+    suggestionIndex = Math.max(0, Math.min(choices.length - 1, suggestionIndex));
+    choices.forEach((choice, index) => choice.classList.toggle('suggested', index === suggestionIndex));
+  }
+
+  function renderFiles(query: string, files: string[]) {
+    const list = byId('file-results');
+    list.replaceChildren();
+    list.hidden = !files.length;
+    for (const name of files.slice(0, 12)) {
+      const choice = node('button', name, 'choice');
+      choice.setAttribute('type', 'button');
+      choice.addEventListener('click', () => {
+        if (mention()?.[2] !== query) return;
+        const reference = quotePath(name);
+        draft.setRangeText(`${reference} `, draft.selectionStart - query.length - 1, draft.selectionEnd, 'end');
+        list.hidden = true;
+        draft.focus();
+        saveDraft();
+        updateSend();
+      });
+      list.append(choice);
+    }
+    updateSuggestions();
+  }
+
+  byId('attach').addEventListener('click', () => host.postMessage({ type: 'attachFiles' }));
+  draft.addEventListener('paste', event => {
+    const files = Array.from(event.clipboardData?.files ?? []);
+    if (files.length && !event.clipboardData?.getData('text/plain')) event.preventDefault();
+    void attachDroppedFiles(files);
+  });
+  draft.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); });
+  draft.addEventListener('drop', event => {
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length) { event.preventDefault(); void attachDroppedFiles(files); }
+  });
+  draft.addEventListener('blur', flushDrafts);
+  draft.addEventListener('keydown', prioritizeInput);
+  draft.addEventListener('input', () => {
+    prioritizeInput();
+    saveDraft(true);
+    updateSend();
+    clearTimeout(filesTimer);
+    slashDismissed = false;
+    suggestionIndex = 0;
+    byId('file-results').hidden = true;
+    if (slash()) {
+      renderSlash();
+      if (!slashCommands && !slashLoading) {
+        slashLoading = true;
+        host.postMessage({ type: 'commands' });
+      }
+      return;
+    }
+    const current = mention();
+    if (current && current[2].length <= 250) filesTimer = setTimeout(() => host.postMessage({ type: 'files', query: current[2] }), 130);
+  });
+  draft.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    const suggestions = byId('file-results');
+    if (!suggestions.hidden && !event.ctrlKey && !event.shiftKey && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === 'Enter' || event.key === 'Tab') suggestions.querySelectorAll('button')[suggestionIndex]?.click();
+      else {
+        suggestionIndex += event.key === 'ArrowDown' ? 1 : -1;
+        updateSuggestions();
+        suggestions.querySelector('.suggested')?.scrollIntoView({ block: 'nearest' });
+      }
+    } else if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      submit(event.ctrlKey ? 'queue' : 'steer');
+    } else if (event.key === 'Escape') {
+      slashDismissed = true;
+      byId('file-results').hidden = true;
+    }
+  });
+  function submit(mode: 'steer' | 'queue') {
+    if (send.disabled) return;
+    if (images.length > 8) { setComposerNotice('Remove images until at most eight remain.'); return; }
+    if (draft.value.length > MAX_MESSAGE_CHARS) { setComposerNotice('Reduce the message to 100,000 characters.'); return; }
+    if (messageWithFiles(draft.value, files).length > MAX_MESSAGE_WITH_FILES) {
+      setComposerNotice('Remove some text attachments to stay within the message limit.'); return;
+    }
+    const action = mode === 'steer' ? composerActions().find(item => `/${item.name}` === draft.value.toLowerCase()) : undefined;
+    if (action) {
+      draft.value = '';
+      byId('file-results').hidden = true;
+      saveDraft();
+      updateSend();
+      action.run();
+      return;
+    }
+    sending = true;
+    byId<HTMLButtonElement>('pane-close').disabled = true;
+    pendingImages = [...images];
+    pendingFiles = [...files];
+    updateSend();
+    host.postMessage({ type: 'send', text: draft.value.trim(), mode, images: pendingImages, files: pendingFiles });
+  }
+  draft.form?.addEventListener('submit', event => {
+    event.preventDefault();
+    submit('steer');
+  });
+  queueSend.addEventListener('click', () => submit('queue'));
+
+  window.addEventListener('message', ({ data }) => {
+    if ((data.pane ?? 0) !== controls.key) return;
+    if (data.type === 'state' && data.state.revision !== state?.revision) pendingEvents = [];
+    if (paused && data.type === 'event' && data.id === sessionId && data.event.type !== 'returned') {
+      // Coalesce token chunks until the next authoritative snapshot or expansion.
+      const next: FreehandEvent = data.event;
+      const last = pendingEvents.at(-1);
+      if (last && last.type === next.type && ['text', 'thought', 'reasoning'].includes(next.type) && last.delta && next.delta) {
+        last.delta += next.delta;
+      } else pendingEvents.push(next);
+      return;
+    }
+    if (data.type === 'replyImage') {
+      const item = imageJobs.get(data.seq);
+      imageJobs.delete(data.seq);
+      if (item?.isConnected && data.id === sessionId) showImage(item, data.url);
+      else if (item?.isConnected && data.id === rendered?.state.id) visibleImages.observe(item);
+      requestImages();
+    }
+    if (data.type === 'preview' && data.id === sessionId) previewImage(data.image);
+    if (data.type === 'state') renderState(data.state);
+    if (data.type === 'patch') {
+      const patch = data.patch;
+      if (patch.conversation && state?.conversation) patch.conversation.history = state.conversation.history;
+      renderState({ revision: 0, ...state, ...patch });
+    }
+    if (data.type === 'modelsChanged') {
+      profileTime = modelsAt = 0; profileRequest++; profiles = []; modelResults = undefined; modelLoading = false;
+      loadModels();
+    }
+    if (data.type === 'models' && data.session === sessionId) {
+      modelError = data.error ?? '';
+      modelLoading = false;
+      if (!data.error) {
+        modelResults = { models: data.models, efforts: data.efforts };
+        modelsAt = Date.now();
+      }
+      if (modelCard.matches(':popover-open')) renderModels();
+    }
+    if (data.type === 'projects') {
+      if (data.open && !projectCard.matches(':popover-open')) {
+        projectAnchor = byId('new').offsetWidth ? byId('new') : byId('overflow');
+        projectCard.showPopover();
+      }
+      projectOptions = data.choices;
+      projectError = data.error ?? '';
+      renderProjects();
+      positionPickers();
+    }
+    if (data.type === 'commands' && data.session === sessionId) {
+      slashCommands = data.commands ?? [];
+      slashLoading = false;
+      if (!slashDismissed && slash()) renderSlash();
+    }
+    if (data.type === 'attach') {
+      addAttachments(data.session, data.images, data.files);
+      if (data.session === sessionId && (data.failures.length || data.truncated)) {
+        setComposerNotice(data.failures.length ? `Could not attach ${data.failures.join(', ')}.` : 'Only the first 20 selected files were read.');
+      }
+    }
+    if (data.type === 'search' && data.query === filter.value.trim() && (archiveMode || data.query)) {
+      searchResult = data;
+      renderSessions(state?.overview);
+    }
+    if (data.type === 'sessionsChanged' && (archiveMode || filter.value.trim())) querySessions();
+    if (data.type === 'files' && mention()?.[2] === data.query) {
+      if (data.error) setComposerNotice(data.error);
+      else renderFiles(data.query, data.results);
+    }
+    if (data.type === 'insertDraft') insertDraft(data.session, data.text ?? '', data.images ?? []);
+    if (data.type === 'sourceLocated') {
+      sourcePaths.set(data.reference, data.path);
+      log.querySelectorAll<HTMLButtonElement>('.source-link').forEach(button => {
+        if (button.dataset.sourceReference === data.reference) button.title = data.path;
+      });
+    }
+    if (data.type === 'undone') {
+      undone.add(data.id + ':' + data.commit);
+      if (sessionId === data.id && latestUndo && latestUndo.closest<HTMLElement>('.diff-card')?.dataset.checkpoint === data.commit) {
+        latestUndo.hidden = true;
+      }
+    }
+    if (data.type === 'fullSummary' && data.id === sessionId) {
+      for (const card of log.querySelectorAll<HTMLElement>('.diff-card')) {
+        if (card.dataset.checkpoint === data.commit && card.dataset.to === data.to) renderChanges(data, card);
+      }
+    }
+    if (data.type === 'event' && data.id === sessionId) {
+      renderEvent(data.event, true);
+      scheduleLayout();
+    }
+    if (data.type === 'copied') {
+      const button = copying.get(data.id);
+      copying.delete(data.id);
+      if (button) {
+        const feedback = data.ok ? 'Copied' : 'Copy failed';
+        const description = button.getAttribute('aria-label')!;
+        if (button.dataset.label) button.textContent = feedback;
+        else {
+          button.replaceChildren(templateIcon(data.ok ? 'success-icon' : 'failure-icon'));
+          button.setAttribute('aria-label', feedback);
+          button.title = feedback;
+        }
+        setTimeout(() => {
+          if (button.dataset.label) button.textContent = button.dataset.label;
+          else {
+            button.replaceChildren(templateIcon('copy-icon'));
+            button.setAttribute('aria-label', description);
+            button.title = description;
+          }
+          button.disabled = false;
+        }, 1100);
+      }
+    }
+    if (data.type === 'sent' || data.type === 'sendFailed') {
+      byId<HTMLButtonElement>('pane-close').disabled = Boolean(state?.working);
+      if (data.type === 'sent') {
+        if (draft.value.trim() === data.text) draft.value = '';
+        images = images.filter(image => !pendingImages.includes(image));
+        files = files.filter(file => !pendingFiles.includes(file));
+        renderAttachments();
+        saveDraft();
+      }
+      pendingImages = [];
+      pendingFiles = [];
+      sending = false;
+      updateSend();
+    }
+    if (data.type === 'focus' && controls.active() && !paused) draft.focus({ preventScroll: true });
+    if (data.type === 'find' && controls.active() && !paused) { formatHistory(); find.open(); }
+  }, { signal });
+
+  let beforePause: ReadingPosition | undefined;
+  let indexBeforePause = 0;
+  return {
+    session: () => sessionId,
+    focus: () => { if (!paused) (sessionId ? draft : filter).focus({ preventScroll: true }); },
+    layout(suspend, multi, split, maximized) {
+      if (suspend && !paused) {
+        indexBeforePause = main.scrollTop;
+        if (sessionId && !following) beforePause = readingPosition(main, log);
+      }
+      canSplit = split;
+      shell.classList.toggle('multi', multi);
+      const compact = multi && !maximized;
+      if (compact !== shell.classList.contains('compact')) {
+        shell.classList.toggle('compact', compact);
+        draft.rows = compact ? 1 : 2;
+        draft.placeholder = compact ? 'Message…' : 'Message Freehand';
+      }
+      shell.classList.toggle('maximized', maximized);
+      shell.classList.toggle('folded-pane', suspend);
+      byId('pane-split').hidden = !canSplit;
+      for (const [id, label] of [['pane-collapse', suspend ? 'Expand pane' : 'Collapse pane'],
+        ['pane-maximize', maximized ? 'Restore panes' : 'Maximize pane']]) {
+        byId(id).title = label;
+        byId(id).setAttribute('aria-label', label);
+      }
+      if (paused === suspend) return;
+      paused = suspend;
+      if (paused) {
+        cancelHistory();
+        outline.close(); find.close(false);
+        root.querySelectorAll<HTMLElement>(':popover-open').forEach(el => el.hidePopover());
+        clearTimeout(elapsedTimer);
+      } else {
+        unread = false;
+        if (pendingHistory && state) renderState(state);
+        pendingHistory = false;
+        for (const event of pendingEvents) renderEvent(event, true);
+        pendingEvents = [];
+        if (live) renderMarkdown(live.node, live.text);
+        scheduleHistory();
+        if (!sessionId) main.scrollTop = indexBeforePause;
+        else if (following) scrollToEnd();
+        else restoreReading(main, log, beforePause);
+        beforePause = undefined;
+        showElapsed(); loadModels(); requestImages(); scheduleLayout();
+      }
+      updateBadge();
+    },
+    dispose() {
+      flushDrafts();
+      if (sessionId) {
+        if (following) chatPositions.delete(sessionId);
+        else chatPositions.set(sessionId, beforePause ?? readingPosition(main, log));
+        draftImages.set(sessionId, images); draftFiles.set(sessionId, files);
+      }
+      find.close(false); outline.close();
+      clearTimeout(retryTimer); clearTimeout(badgeTimer); clearTimeout(elapsedTimer); clearTimeout(searchTimer); clearTimeout(filesTimer);
+      cancelAnimationFrame(pickerFrame); cancelHistory(); cancelAnimationFrame(layoutFrame);
+      pageObserver.disconnect(); visibleImages.disconnect(); composerObserver.disconnect(); sizeObserver.disconnect();
+    },
+  };
+}
+
+workspace(mount, message => api.postMessage(message));

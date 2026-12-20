@@ -455,3 +455,27 @@ test('Raster previews require recognized file signatures, not just filenames', (
   assert.throws(() => rasterData(Buffer.from('<svg></svg>')));
   assert.match(rasterData(Buffer.from('89504e470d0a1a0a','hex')), /^data:image\/png;base64,/);
 });
+
+test('workspace accepts only bounded geometry for one to three distinct panes', () => {
+  const { initialLayout, validLayout } = require('../out/workspace');
+  const layout = initialLayout(), first = layout.rows[0];
+  assert.ok(validLayout(layout));
+  const rows = [0,1,2].map(key => ({...first,key}));
+  assert.ok(validLayout({rows, active:2, maximized:2}));
+  for (const invalid of [null, {}, {active:0,rows:[]}, {...layout,rows:[first,first]},
+    {active:0,rows:[...rows,{...first,key:3}]}, {active:1,rows,maximized:0}, {...layout,active:1},
+    {...layout,sessions:['untrusted']}, ...[ {key:-1},{key:0.1},{weight:Infinity},{weight:0},
+      {weight:NaN},{collapsed:true},{collapsed:1},{session:'secret'} ].map(p => ({...layout,rows:[{...first,...p}]}))]) {
+    assert.equal(validLayout(invalid),false);
+  }
+});
+
+test('resizing balances adjacent panes without changing the third pane', () => {
+  const { resizePair } = require('../out/workspace');
+  const rows = [0,1,2].map(key => ({key, weight:1, collapsed:key===1}));
+  resizePair(rows[0],rows[2],.6);
+  assert.deepEqual(rows.map(row => row.weight),[1.2,1,.8]);
+  resizePair(rows[0],rows[2],4);
+  assert.ok(rows[2].weight>0);
+  assert.equal(rows[0].weight+rows[2].weight,2);
+});

@@ -79,6 +79,19 @@ async function main() {
     assert.deepEqual((await project({ action: 'project' })).items, items);
     const isolated = await api.newWorktree(con, info.cwd, 'qa-test');
     assert.notEqual((await api.readConversation(con, isolated.id)).state.cwd, info.cwd);
+    // Keep three subscriptions open until every session has greeted its own watcher.
+    const chats = [id, branch.id, isolated.id];
+    const seen = new Set();
+    const cancel = new AbortController();
+    const signal = globalThis.AbortSignal.any([cancel.signal, globalThis.AbortSignal.timeout(15000)]);
+    await Promise.all(chats.map(chat => api.streamEvents(con, chat, signal, event => {
+      if (event.type !== 'hello') return;
+      assert.equal(event.state.id, chat);
+      seen.add(chat);
+      if (seen.size === chats.length) cancel.abort();
+    }).catch(error => { if (!cancel.signal.aborted || error.name !== 'AbortError') throw error; })));
+    assert.equal(seen.size, 3);
+    console.log('Three concurrent Freehand subscriptions OK');
     await api.trashSession(con, branch.id);
     assert.equal((await settings({ action: 'trash' }))[0].id, branch.id);
     await settings({ action: 'restore', id: branch.id });
