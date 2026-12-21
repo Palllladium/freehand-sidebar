@@ -119,7 +119,11 @@ function mount(controls: PaneControls): ChatView {
   let revision = -1;
   let copyId = 0;
   let sending = false;
-  let live: { type: 'text' | 'reasoning'; node: HTMLElement; text: string; rendering?: boolean; boundary?: boolean } | undefined;
+  interface LiveBlock {
+    type: 'text' | 'reasoning'; node: HTMLElement; text: string; boundary?: boolean;
+    painted: number; tail?: Text;
+  }
+  let live: LiveBlock | undefined;
   let tool: { result: HTMLElement; content: HTMLElement; command: string; output: string } | undefined;
   let activityEntries: HTMLElement[] | undefined;
   let activityKey = 'start';
@@ -1152,6 +1156,7 @@ function mount(controls: PaneControls): ChatView {
       rendered = !session.busy && !session.elsewhere ? conversation : undefined;
       if (!reuse) {
         visibleImages.disconnect(); imageQueue.clear(); imageJobs.clear();
+        clearStreamPaint();
         backlog.clear();
         const expanded = new Set<number>();
         if (!switched) {
@@ -1359,6 +1364,54 @@ function mount(controls: PaneControls): ChatView {
     target.append(foot);
   }
 
+  // Text and reasoning can arrive much faster than the webview can lay out
+  // Markdown. Batch chunks per pane, keeping completed blocks across tool calls.
+  const dirtyBlocks = new Set<LiveBlock>();
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastPaint = 0;
+  function clearStreamPaint() {
+    clearTimeout(streamTimer);
+    streamTimer = undefined;
+    dirtyBlocks.clear();
+    lastPaint = 0;
+  }
+  function scheduleStreamPaint() {
+    if (!dirtyBlocks.size || paused || signal.aborted || streamTimer !== undefined) return;
+    const interval = controls.active() ? 48 : 100;
+    streamTimer = setTimeout(paintStream, Math.max(0, lastPaint + interval - performance.now()));
+  }
+  function paintStream() {
+    streamTimer = undefined;
+    if (paused || signal.aborted) return;
+    const typing = performance.now() < typingUntil;
+    let changed = false;
+    for (const block of dirtyBlocks) {
+      if (!block.node.isConnected) { dirtyBlocks.delete(block); continue; }
+      if (typing) {
+        // Never reparse a growing answer while a draft is being edited. Keep
+        // the formatted prefix intact and append only the new, literal text.
+        if (block.painted === block.text.length) continue;
+        if (!block.tail?.isConnected) {
+          const span = node('span', undefined, 'stream-tail');
+          span.append(block.tail = document.createTextNode(''));
+          const last = block.node.lastElementChild;
+          (last?.matches('p') ? last : block.node).append(span);
+        }
+        block.tail.appendData(block.text.slice(block.painted));
+      } else {
+        dirtyBlocks.delete(block);
+        block.tail = undefined;
+        renderMarkdown(block.node, block.text);
+      }
+      block.painted = block.text.length;
+      changed = true;
+    }
+    lastPaint = performance.now();
+    if (changed) scheduleLayout();
+    // Also format the last suffix when typing stops without a further token.
+    scheduleStreamPaint();
+  }
+
   function renderEvent(event: FreehandEvent, streaming: boolean, later = false) {
     if (streaming) rendered = undefined;
     switch (event.type) {
@@ -1417,6 +1470,8 @@ function mount(controls: PaneControls): ChatView {
         const text = event.text ?? event.summary ?? '';
         if (!text.trim()) break;
         const target = live?.type === 'text' && live.text === text ? live.node : node('article', undefined, 'message');
+        // A queued partial must never overwrite the final rendered reply.
+        if (live && target === live.node) dirtyBlocks.delete(live);
         formatMessage(target, text, later);
         if (!streaming) answerActions(target, text, event.at, event.replyModel);
         if (!target.isConnected) log.append(target);
@@ -1436,21 +1491,17 @@ function mount(controls: PaneControls): ChatView {
             entry.append(templateIcon('note-icon'), content);
             appendActivity(entry);
           } else log.append(content);
-          live = { type, node: content, text: '' };
+          live = { type, node: content, text: '', painted: 0 };
         }
         const separate = type === 'reasoning' && live.text && (live.boundary || !streaming);
         live.text = separate ? `${live.text.trimEnd()}\n\n${delta.trimStart()}` : live.text + delta;
         live.boundary = false;
-        if (!streaming) formatMessage(live.node, live.text, later);
-        else if (!live.rendering) {
-          const block = live;
-          block.rendering = true;
-          requestAnimationFrame(() => {
-            block.rendering = false;
-            if (paused || !block.node.isConnected) return;
-            renderMarkdown(block.node, block.text);
-            scheduleLayout();
-          });
+        if (!streaming) {
+          formatMessage(live.node, live.text, later);
+          live.painted = live.text.length;
+        } else {
+          dirtyBlocks.add(live);
+          scheduleStreamPaint();
         }
         break;
       }
@@ -1979,7 +2030,7 @@ function mount(controls: PaneControls): ChatView {
     }
     if (data.type === 'event' && data.id === sessionId) {
       renderEvent(data.event, true);
-      scheduleLayout();
+      if (!['text', 'thought', 'reasoning'].includes(data.event.type)) scheduleLayout();
     }
     if (data.type === 'copied') {
       const button = copying.get(data.id);
@@ -2061,7 +2112,7 @@ function mount(controls: PaneControls): ChatView {
         pendingHistory = false;
         for (const event of pendingEvents) renderEvent(event, true);
         pendingEvents = [];
-        if (live) renderMarkdown(live.node, live.text);
+        scheduleStreamPaint();
         scheduleHistory();
         if (!sessionId) main.scrollTop = indexBeforePause;
         else if (following) scrollToEnd();
@@ -2080,6 +2131,7 @@ function mount(controls: PaneControls): ChatView {
       }
       find.close(false); outline.close();
       clearTimeout(retryTimer); clearTimeout(badgeTimer); clearTimeout(elapsedTimer); clearTimeout(searchTimer); clearTimeout(filesTimer);
+      clearStreamPaint();
       cancelAnimationFrame(pickerFrame); cancelHistory(); cancelAnimationFrame(layoutFrame);
       pageObserver.disconnect(); visibleImages.disconnect(); composerObserver.disconnect(); sizeObserver.disconnect();
     },

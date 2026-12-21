@@ -110,6 +110,42 @@ async function main() {
       };
     });
     assert.deepEqual(opening, {icon:0,display:'flex',animation:'none'});
+    // Keep a formatted prefix alive while another pane receives keystrokes.
+    const stream = await page.evaluate(async () => {
+      const emit = data => globalThis.dispatchEvent(new globalThis.MessageEvent('message',{data:{...data,pane:1}}));
+      const delta = text => emit({type:'event',id:'live',event:{type:'text',delta:text}});
+      const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+      const root = key => globalThis.document.querySelector(`[data-pane="${key}"]`).shadowRoot;
+      const draft = root(0).querySelector('#draft');
+      const log = root(1).querySelector('#log');
+      emit({type:'state',state:{revision:1,connected:true,streaming:true,working:false,
+        conversation:{state:{id:'live',title:'Live chat',model:'test',busy:true},history:[{type:'user',text:'Hi',n:1}]}}});
+      delta('**Start**\n\n```py\nprint(12)\n```\n\n');
+      const timeout = globalThis.performance.now()+3000;
+      while(!log.querySelector('pre') && globalThis.performance.now()<timeout) await wait(20);
+      const code = log.querySelector('pre');
+      draft.focus();
+      for (let i=0; i<10; i++) {
+        draft.value += 'b';
+        draft.dispatchEvent(new globalThis.Event('input'));
+        delta(i===0 ? '**more' : ' text');
+        await wait(25);
+      }
+      const stable = !!code?.isConnected && log.textContent.includes('**more text');
+      delta('**');
+      const end = globalThis.performance.now()+3000;
+      while(code?.isConnected && globalThis.performance.now()<end) await wait(25);
+      const complete = [...log.querySelectorAll('strong')].some(el => el.textContent==='more'+' text'.repeat(9));
+      // The scheduled partial must not replace the final rendered block.
+      emit({type:'event',id:'live',event:{type:'model_call'}});
+      delta('Final answer');
+      emit({type:'event',id:'live',event:{type:'finish',text:'Final answer'}});
+      const final = log.lastElementChild.querySelector('p');
+      await wait(200);
+      return {stable,complete,final:final?.isConnected && final.textContent==='Final answer',draft:draft.value.endsWith('b'.repeat(10))};
+    });
+    assert.deepEqual(stream,{stable:true,complete:true,final:true,draft:true});
+    console.log('Concurrent typing, incremental updates, final Markdown and completed reply OK');
   } finally {await browser.close();}
 }
 main().catch(e => { console.error(e);process.exitCode=1; });

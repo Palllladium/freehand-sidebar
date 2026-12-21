@@ -276,6 +276,7 @@ blockquote { padding-left: 10px; margin-left: 0; border-left: 2px solid var(--vs
 .output-toggle + pre { margin-top: 2px; padding: 7px 10px 10px; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; }
 .reasoning-entry { display: flex; align-items: flex-start; gap: 6px; padding: 2px 3px 2px 27px; }
 .reasoning-entry > .icon { margin-top: 2px; }
+.stream-tail { white-space: pre-wrap; }
 .reasoning-copy { min-width: 0; }
 .reasoning-copy p, .reasoning-copy :is(h1, h2, h3, h4, h5, h6) { margin: 0; }
 .reasoning-copy > * + * { margin-top: 3px; }

@@ -6,6 +6,14 @@ Work with Freehand AI agents directly in VS Code. Manage conversations, connect 
 
 The extension starts the [Freehand](https://github.com/microsoft/FreeHand) background server in WSL when needed. This independent project is not an official Microsoft or Freehand product. [Privacy notice](PRIVACY.md).
 
+## What's new in 1.1.1
+
+Upgrading from 1.0.1 on the Marketplace? **Work in up to three chats at once.** Choose **Open chat below** to split the sidebar, then resize, collapse or maximize each conversation. Each chat keeps its own draft and scroll position. WSL auto-connect restores the layout in the same workspace.
+
+- **Type while another agent works.** Streaming replies keep appearing while you type. Rich formatting catches up after a short pause instead of rebuilding the entire answer on each frame.
+- **Open long chats with immediate feedback.** The selected chat is highlighted while it loads. History formatting yields to typing, and refreshes preserve your reading position.
+- **Keep controls within reach.** Each pane has a full-width message field, a compact bottom toolbar and menus anchored to its own controls.
+
 ## Get started
 
 1. Install desktop VS Code 1.150 or later, WSL, and Freehand inside your Linux distribution. Make sure `freehand` is available on the WSL path or in `~/.local/bin`.

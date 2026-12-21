@@ -50,6 +50,7 @@ def main():
             require(identity.get(k) == v, 'incorrect VSIX ' + k)
         require(f'## {version}' in z.read('extension/changelog.md').decode(), 'missing release notes')
         readme = z.read('extension/readme.md').decode()
+        require(f"## What's new in {version}" in readme, 'missing current Marketplace highlights')
         images = re.findall(r'!\[[^\]]*\]\(([^)]+)\)', readme)
         repo = manifest['repository']['url'].removesuffix('.git')
         gallery = [f'docs/screenshots/{name}.png' for name in ('sessions', 'chat', 'models', 'review', 'workspace')]
