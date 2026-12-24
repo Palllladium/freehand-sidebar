@@ -1,5 +1,5 @@
 // A pixel offset alone becomes meaningless when the old DOM is replaced and
-// content-visibility starts estimating offscreen message heights again. Keep
+// new content changes the heights of preceding messages. Keep
 // native scroll anchoring during wheel input; only compensate across rebuilds.
 export interface ReadingPosition { top: number; index: number; offset: number }
 export function readingPosition(main: HTMLElement, log: HTMLElement): ReadingPosition {

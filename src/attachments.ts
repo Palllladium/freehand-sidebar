@@ -31,3 +31,32 @@ export function messageWithFiles(text: string, files: FreehandFile[]) {
     return `${name}:\n${delimiter}${language}\n${file.text.replace(/\n$/, '')}\n${delimiter}`;
   })].filter(Boolean).join('\n\n');
 }
+
+// A URI-only drag is not permission to read a file. Keep local references
+// visible and removable in the draft; never fetch URLs or open network shares.
+export function droppedReferences(uriList: string, resourceUrls: string): FreehandFile[] {
+  const result: FreehandFile[] = [];
+  if (uriList.length + resourceUrls.length > 200_000) return result;
+  let urls: unknown = uriList.split(/\r?\n/);
+  if (!uriList && resourceUrls) {
+    try { urls = JSON.parse(resourceUrls); } catch { return result; }
+  }
+  if (!Array.isArray(urls)) return result;
+  const seen = new Set<string>();
+  for (const raw of urls) {
+    if (typeof raw !== 'string' || !/^file:\/\/\//i.test(raw)) continue;
+    try {
+      const url = new URL(raw);
+      if (url.hostname || url.search || url.hash) continue;
+      const local = decodeURIComponent(url.pathname);
+      if (/^\/\/|[\x00-\x1f\\]/.test(local) || local.length > 4096) continue;
+      const path = local.replace(/^\/([a-z]):\//i, (_, drive: string) => `/mnt/${drive.toLowerCase()}/`);
+      const name = path.split('/').at(-1);
+      if (!name || name.length > 255 || path.length > 4096 || seen.has(path)) continue;
+      seen.add(path);
+      result.push({ name, path });
+      if (result.length > 20) break;
+    } catch { /* malformed URI */ }
+  }
+  return result;
+}

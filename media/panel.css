@@ -600,8 +600,8 @@ progress::-webkit-progress-value { background: var(--vscode-progressBar-backgrou
 #context-model { border-top: 1px solid var(--line); margin: 0; padding-top: 12px; color: var(--muted); font-size: 12px; }
 
 /* Chat */
-#log > .message { content-visibility: auto; contain-intrinsic-block-size: auto 96px; }
-#log > .message:last-of-type { content-visibility: visible; }
+/* Use real message heights throughout the log, including intermediate replies. */
+#log > .message { display: flow-root; }
 .turn-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 13px 0 8px; }
 .turn-heading small { color: var(--muted); }
 .message :is(h1,h2) { font-size: 1.22em; }
@@ -783,4 +783,15 @@ progress::-webkit-progress-value { background: var(--vscode-progressBar-backgrou
   .topbar .icon-button { width: 22px; }
   #new { padding-inline: 2px; }
   .maximized #pane-close { display: none; }
+}
+
+/* Native anchoring handles reading older messages. At the end it would
+   compete with the bottom pin as offscreen heights are refined. */
+main.following { overflow-anchor: none; }
+.turn-heading small:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pane-shell.file-drop::after {
+  content: 'Drop files to attach'; position: absolute; inset: 5px; z-index: 20;
+  display: grid; place-items: center; pointer-events: none; border-radius: 12px;
+  border: 2px dashed var(--accent); color: var(--accent); font-weight: 600;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
 }

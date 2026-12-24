@@ -216,7 +216,7 @@ export function render(script: Uri, cspSource: string): string {
         <textarea id="draft" aria-label="Message to Freehand" placeholder="Message Freehand" rows="2" maxlength="100000"></textarea>
         <div class="composer-actions">
           <div class="composer-options">
-            <button id="attach" type="button" class="icon-button" aria-label="Attach files" title="Attach files">${icon('attach')}</button>
+            <button id="attach" type="button" class="icon-button" aria-label="Attach files" title="Attach files · Hold Shift while dragging files into this chat">${icon('attach')}</button>
             <button id="model" type="button" class="option" title="Choose model and reasoning effort" aria-haspopup="dialog" aria-expanded="false" popovertarget="model-card">${icon('model')}<span id="active-model">Model</span><span id="active-effort"></span>${icon('chevron')}</button>
           </div>
           <button id="context" type="button" class="option" popovertarget="context-card" aria-label="Context" title="Context"><span class="ring"></span><span id="context-value"></span></button>

@@ -6,7 +6,7 @@ import { markdown } from './markdown';
 import { setupFind } from './find';
 import { setupSettings } from './settings-view';
 import { sourceReference } from './source-reference';
-import { decodeText, MAX_IMAGE_BYTES, MAX_MESSAGE_CHARS, MAX_MESSAGE_WITH_FILES, MAX_TEXT_BYTES, messageWithFiles, quotePath } from './attachments';
+import { droppedReferences, decodeText, MAX_IMAGE_BYTES, MAX_MESSAGE_CHARS, MAX_MESSAGE_WITH_FILES, MAX_TEXT_BYTES, messageWithFiles, quotePath } from './attachments';
 import { turnNotice } from './turn-outcome';
 
 interface SavedView {
@@ -32,7 +32,7 @@ let dock = Boolean(api.getState()?.dock);
 const chatPositions = new Map<string, ReadingPosition>();
 
 // Every pane shares Chromium's main thread. A keypress in any draft takes
-// priority over offscreen Markdown in all panes.
+// priority over streaming Markdown in all panes.
 let typingUntil = 0;
 function prioritizeInput() { typingUntil = performance.now() + 320; }
 
@@ -192,68 +192,44 @@ function mount(controls: PaneControls): ChatView {
     host.postMessage({ type: 'open', id });
   }
 
-  // Give the last part of long transcripts the first frame. Earlier messages retain
-  // their text and actions, with highlighting/math filled in over subsequent frames.
-  const backlog = new Map<HTMLElement, string>();
-  let historyIdle = 0;
-  let historyTimer: ReturnType<typeof setTimeout> | undefined;
-  function cancelHistory() {
-    cancelIdleCallback(historyIdle);
-    historyIdle = 0;
-    clearTimeout(historyTimer);
-    historyTimer = undefined;
-  }
-  function scheduleHistory() {
-    if (!backlog.size || historyIdle || historyTimer !== undefined || !sessionId || paused || signal.aborted) return;
-    const delay = typingUntil - performance.now();
-    if (delay > 0) {
-      historyTimer = setTimeout(() => { historyTimer = undefined; scheduleHistory(); }, Math.ceil(delay));
-      return;
-    }
-    historyIdle = requestIdleCallback(deadline => {
-      historyIdle = 0;
-      if (performance.now() < typingUntil) scheduleHistory();
-      else formatHistory(deadline);
-    }, { timeout: 250 });
-  }
-  // Explicit search/outline requests need all headings immediately. Otherwise
-  // keep slices short and leave the rest of the frame for input and layout.
-  function formatHistory(deadline?: IdleDeadline) {
-    cancelHistory();
-    if (!sessionId || paused || signal.aborted) return;
-    const until = performance.now() + (controls.active() ? 3 : 1);
-    for (const [target, text] of backlog) {
-      backlog.delete(target);
-      if (target.isConnected) renderMarkdown(target, text);
-      if (deadline && (performance.now() >= until || deadline.timeRemaining() < 1)) break;
-    }
-    scheduleHistory();
-  }
-  function formatMessage(target: HTMLElement, text: string, later: boolean) {
-    if (!later) {
-      if (target.firstElementChild) backlog.delete(target.firstElementChild as HTMLElement);
-      return renderMarkdown(target, text);
-    }
-    let slot = target.firstElementChild as HTMLElement | null;
-    if (!slot || !backlog.has(slot)) {
-      slot = node('div');
-      target.append(slot);
-    }
-    slot.textContent = text;
-    backlog.set(slot, text);
-  }
-  // Heading navigation and find must also work before the background pass completes.
-  byId('outline').addEventListener('click', () => formatHistory(), true);
-  root.addEventListener('keydown', e => {
-    const event = e as KeyboardEvent;
-    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyF') formatHistory();
-  }, true);
-
+  // A mouse drag starts with a collapsed caret. Protect it before the first
+  // selectionchange, including the final host snapshot sent after idle.
+  let selecting = false;
+  let heldSelection = false;
   const deferredMarkdown = new Map<HTMLElement, string>();
-  document.addEventListener('selectionchange', () => {
-    if (!deferredMarkdown.size || !document.getSelection()?.isCollapsed) return;
+  function readingSelection() {
+    if (selecting) return true;
+    // Chromium retargets mouse selections to the shadow host at document
+    // level. isCollapsed can be true even with text highlighted in this pane.
+    const selection = document.getSelection();
+    if (!selection?.rangeCount) return false;
+    const range = selection.getComposedRanges({ shadowRoots: [root] })[0];
+    return !!range && !range.collapsed &&
+      (log.contains(range.startContainer) || log.contains(range.endContainer));
+  }
+  function resumeReading() {
+    heldSelection = readingSelection();
+    if (paused || heldSelection) return;
+    flushPending();
     for (const [target, text] of deferredMarkdown) if (target.isConnected) renderMarkdown(target, text);
     deferredMarkdown.clear();
+    scheduleStreamPaint();
+    scheduleLayout();
+  }
+  log.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || (event.target as Element).closest('button, summary, a')) return;
+    selecting = true;
+  });
+  function endSelection() {
+    if (!selecting) return;
+    selecting = false;
+    resumeReading();
+  }
+  window.addEventListener('pointerup', endSelection, { signal, capture: true });
+  window.addEventListener('pointercancel', endSelection, { signal, capture: true });
+  window.addEventListener('blur', endSelection, { signal });
+  document.addEventListener('selectionchange', () => {
+    if (heldSelection || deferredMarkdown.size || pendingHistory || pendingEvents.length) resumeReading();
   }, { signal });
   // Limit parallel image traffic, even on a long restored chat. Discard replies for
   // replaced nodes (e.g. a partial streaming message) and for other sessions.
@@ -306,13 +282,13 @@ function mount(controls: PaneControls): ChatView {
     item.replaceChildren(button);
   }
   function renderMarkdown(target: HTMLElement, text: string) {
-    const previous = [...target.querySelectorAll('.foldable,.code-block')];
     const selection = document.getSelection();
-    if (selection && !selection.isCollapsed && target.contains(selection.anchorNode)) {
+    if (selecting || (readingSelection() && selection?.containsNode(target, true))) {
       // Keep the selected text stable; flush even when the stream stops before the next chunk.
       deferredMarkdown.set(target, text);
       return;
     }
+    const previous = [...target.querySelectorAll('.foldable,.code-block')];
     deferredMarkdown.delete(target);
     const pictures = new Map<string, HTMLElement>();
     for (const item of target.querySelectorAll<HTMLElement>('.inline-image')) {
@@ -1056,7 +1032,9 @@ function mount(controls: PaneControls): ChatView {
     byId('brand').hidden = Boolean(session);
     shell.classList.toggle('in-chat', !!session);
     if (switched) {
-      cancelHistory();
+      selecting = heldSelection = false;
+      pendingHistory = false;
+      pendingEvents = [];
       byId<HTMLDialogElement>('image-preview').close();
       find.close(false);
       if (sessionId) {
@@ -1140,7 +1118,7 @@ function mount(controls: PaneControls): ChatView {
     updateSend();
     renderQueue(session);
 
-    if (paused) {
+    if (paused || (!switched && revision !== next.revision && readingSelection())) {
       if (revision !== next.revision) pendingHistory = true;
       return;
     }
@@ -1157,7 +1135,6 @@ function mount(controls: PaneControls): ChatView {
       if (!reuse) {
         visibleImages.disconnect(); imageQueue.clear(); imageJobs.clear();
         clearStreamPaint();
-        backlog.clear();
         const expanded = new Set<number>();
         if (!switched) {
           log.querySelectorAll('details').forEach((item, index) => { if (item.open) expanded.add(index); });
@@ -1172,7 +1149,12 @@ function mount(controls: PaneControls): ChatView {
         activityEntries = undefined;
         activityKey = 'start';
         userMessages = 0;
-        history.forEach((event, index) => renderEvent(event, false, index < history.length - 24));
+        // A restored reasoning entry can span many events. Finish each one
+        // once before the first layout: replacing raw paragraphs as the user
+        // scrolls changes the height of the very block they are reading.
+        const reasoning = new Set<LiveBlock>();
+        for (const event of history) renderEvent(event, false, reasoning);
+        for (const block of reasoning) renderMarkdown(block.node, block.text);
         log.querySelectorAll('details').forEach((item, index) => { item.open = expanded.has(index); });
         if (!log.childElementCount && !session.busy) {
           const empty = node('div', undefined, 'empty');
@@ -1182,8 +1164,8 @@ function mount(controls: PaneControls): ChatView {
           log.append(empty);
         }
       }
-      scheduleHistory();
       following = follow;
+      main.classList.toggle('following', follow);
       if (follow) scrollToEnd();
       else restoreReading(main, log, restore);
       updateLatest();
@@ -1376,13 +1358,13 @@ function mount(controls: PaneControls): ChatView {
     lastPaint = 0;
   }
   function scheduleStreamPaint() {
-    if (!dirtyBlocks.size || paused || signal.aborted || streamTimer !== undefined) return;
+    if (!dirtyBlocks.size || selecting || paused || signal.aborted || streamTimer !== undefined) return;
     const interval = controls.active() ? 48 : 100;
     streamTimer = setTimeout(paintStream, Math.max(0, lastPaint + interval - performance.now()));
   }
   function paintStream() {
     streamTimer = undefined;
-    if (paused || signal.aborted) return;
+    if (selecting || paused || signal.aborted) return;
     const typing = performance.now() < typingUntil;
     let changed = false;
     for (const block of dirtyBlocks) {
@@ -1412,7 +1394,7 @@ function mount(controls: PaneControls): ChatView {
     scheduleStreamPaint();
   }
 
-  function renderEvent(event: FreehandEvent, streaming: boolean, later = false) {
+  function renderEvent(event: FreehandEvent, streaming: boolean, reasoning?: Set<LiveBlock>) {
     if (streaming) rendered = undefined;
     switch (event.type) {
       case 'user': {
@@ -1472,7 +1454,7 @@ function mount(controls: PaneControls): ChatView {
         const target = live?.type === 'text' && live.text === text ? live.node : node('article', undefined, 'message');
         // A queued partial must never overwrite the final rendered reply.
         if (live && target === live.node) dirtyBlocks.delete(live);
-        formatMessage(target, text, later);
+        renderMarkdown(target, text);
         if (!streaming) answerActions(target, text, event.at, event.replyModel);
         if (!target.isConnected) log.append(target);
         live = undefined;
@@ -1497,7 +1479,8 @@ function mount(controls: PaneControls): ChatView {
         live.text = separate ? `${live.text.trimEnd()}\n\n${delta.trimStart()}` : live.text + delta;
         live.boundary = false;
         if (!streaming) {
-          formatMessage(live.node, live.text, later);
+          if (reasoning && type === 'reasoning') reasoning.add(live);
+          else renderMarkdown(live.node, live.text);
           live.painted = live.text.length;
         } else {
           dirtyBlocks.add(live);
@@ -1624,21 +1607,43 @@ function mount(controls: PaneControls): ChatView {
   }
 
   let following = true;
+  let pinnedTop = 0;
   let layoutFrame = 0;
+  function syncLayout() {
+    if (!sessionId || paused || signal.aborted) return;
+    if (following && !readingSelection()) scrollToEnd();
+    updateLatest();
+  }
   function scheduleLayout() {
     if (!layoutFrame) layoutFrame = requestAnimationFrame(() => {
       layoutFrame = 0;
-      if (sessionId && following && !paused) scrollToEnd();
-      updateLatest();
+      syncLayout();
     });
   }
-  const sizeObserver = new ResizeObserver(scheduleLayout);
+  // ResizeObserver runs before paint. Waiting another frame here shows one
+  // frame at the old offset on every streamed line or history height change.
+  const sizeObserver = new ResizeObserver(syncLayout);
   sizeObserver.observe(log);
   sizeObserver.observe(main);
   function nearBottom() { return main.scrollHeight - main.clientHeight - main.scrollTop < 50; }
-  function scrollToEnd() { following = true; main.scrollTop = main.scrollHeight; }
+  function scrollToEnd() {
+    following = true;
+    main.classList.add('following');
+    main.scrollTop = main.scrollHeight;
+    pinnedTop = main.scrollTop;
+  }
   function updateLatest() { latest.hidden = !state?.connected || !state.conversation || nearBottom(); }
-  main.addEventListener('scroll', () => { if (!paused) { following = nearBottom(); updateLatest(); } }, { passive: true });
+  main.addEventListener('scroll', () => {
+    if (paused || !sessionId) return;
+    // A scroll notification from our own last write can arrive after more
+    // content has grown. Only actual upward movement should unpin the reader.
+    if (!following || main.scrollTop < pinnedTop - 1) {
+      following = nearBottom() && !readingSelection();
+      main.classList.toggle('following', following);
+      if (following) pinnedTop = main.scrollTop;
+    }
+    updateLatest();
+  }, { passive: true });
   latest.addEventListener('click', () => { scrollToEnd(); updateLatest(); draft.focus({ preventScroll: true }); });
   function updateSend() {
     const session = state?.conversation?.state;
@@ -1867,10 +1872,39 @@ function mount(controls: PaneControls): ChatView {
     if (files.length && !event.clipboardData?.getData('text/plain')) event.preventDefault();
     void attachDroppedFiles(files);
   });
-  draft.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); });
-  draft.addEventListener('drop', event => {
-    const files = Array.from(event.dataTransfer?.files ?? []);
-    if (files.length) { event.preventDefault(); void attachDroppedFiles(files); }
+  // VS Code handles unclaimed dragenter events at the webview boundary.
+  // Claim file drags before they bubble there, including over the timeline.
+  const clearDrop = () => shell.classList.remove('file-drop');
+  function claimDrop(event: DragEvent) {
+    const transfer = event.dataTransfer;
+    if (!sessionId || !state?.connected || paused || !transfer ||
+        !transfer.types.some(type => ['Files', 'text/uri-list', 'resourceurls'].includes(type))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    transfer.dropEffect = 'copy';
+    shell.classList.add('file-drop');
+    return transfer;
+  }
+  shell.addEventListener('dragenter', claimDrop);
+  shell.addEventListener('dragover', claimDrop);
+  shell.addEventListener('dragleave', event => {
+    if (!(event.relatedTarget instanceof Node && shell.contains(event.relatedTarget))) clearDrop();
+  });
+  window.addEventListener('dragend', clearDrop, { signal });
+  window.addEventListener('blur', clearDrop, { signal });
+  shell.addEventListener('drop', event => {
+    const transfer = claimDrop(event);
+    clearDrop();
+    if (!transfer || !sessionId) return;
+    if (transfer.files.length) {
+      void attachDroppedFiles(Array.from(transfer.files));
+      return;
+    }
+    const refs = droppedReferences(transfer.getData('text/uri-list'), transfer.getData('resourceurls'));
+    if (refs.length) {
+      setComposerNotice('');
+      addAttachments(sessionId, [], refs);
+    } else setComposerNotice('No local file received. Try Shift while dragging, or use the paperclip.');
   });
   draft.addEventListener('blur', flushDrafts);
   draft.addEventListener('keydown', prioritizeInput);
@@ -1944,7 +1978,7 @@ function mount(controls: PaneControls): ChatView {
   window.addEventListener('message', ({ data }) => {
     if ((data.pane ?? 0) !== controls.key) return;
     if (data.type === 'state' && data.state.revision !== state?.revision) pendingEvents = [];
-    if (paused && data.type === 'event' && data.id === sessionId && data.event.type !== 'returned') {
+    if ((paused || pendingHistory) && data.type === 'event' && data.id === sessionId && data.event.type !== 'returned') {
       // Coalesce token chunks until the next authoritative snapshot or expansion.
       const next: FreehandEvent = data.event;
       const last = pendingEvents.at(-1);
@@ -2070,8 +2104,15 @@ function mount(controls: PaneControls): ChatView {
       updateSend();
     }
     if (data.type === 'focus' && controls.active() && !paused) draft.focus({ preventScroll: true });
-    if (data.type === 'find' && controls.active() && !paused) { formatHistory(); find.open(); }
+    if (data.type === 'find' && controls.active() && !paused) find.open();
   }, { signal });
+
+  function flushPending() {
+    if (pendingHistory && state) renderState(state);
+    pendingHistory = false;
+    for (const event of pendingEvents) renderEvent(event, true);
+    pendingEvents = [];
+  }
 
   let beforePause: ReadingPosition | undefined;
   let indexBeforePause = 0;
@@ -2102,18 +2143,13 @@ function mount(controls: PaneControls): ChatView {
       if (paused === suspend) return;
       paused = suspend;
       if (paused) {
-        cancelHistory();
         outline.close(); find.close(false);
         root.querySelectorAll<HTMLElement>(':popover-open').forEach(el => el.hidePopover());
         clearTimeout(elapsedTimer);
       } else {
         unread = false;
-        if (pendingHistory && state) renderState(state);
-        pendingHistory = false;
-        for (const event of pendingEvents) renderEvent(event, true);
-        pendingEvents = [];
+        resumeReading();
         scheduleStreamPaint();
-        scheduleHistory();
         if (!sessionId) main.scrollTop = indexBeforePause;
         else if (following) scrollToEnd();
         else restoreReading(main, log, beforePause);
@@ -2132,7 +2168,7 @@ function mount(controls: PaneControls): ChatView {
       find.close(false); outline.close();
       clearTimeout(retryTimer); clearTimeout(badgeTimer); clearTimeout(elapsedTimer); clearTimeout(searchTimer); clearTimeout(filesTimer);
       clearStreamPaint();
-      cancelAnimationFrame(pickerFrame); cancelHistory(); cancelAnimationFrame(layoutFrame);
+      cancelAnimationFrame(pickerFrame); cancelAnimationFrame(layoutFrame);
       pageObserver.disconnect(); visibleImages.disconnect(); composerObserver.disconnect(); sizeObserver.disconnect();
     },
   };
