@@ -1,7 +1,7 @@
 {
   "name": "freehand-sidebar",
   "displayName": "Freehand Sidebar",
-  "description": "Run up to three Freehand sessions in one VS Code sidebar. Use local or cloud models and review code changes. Windows x64 + WSL.",
+  "description": "Freehand in the VS Code sidebar for Windows + WSL. Resume project chats, use local or cloud models, and review changes next to your code.",
   "icon": "media/icon.png",
   "keywords": [
     "freehand",

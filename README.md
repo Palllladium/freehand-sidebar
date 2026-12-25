@@ -2,21 +2,32 @@
 
 [![Release](https://img.shields.io/github/v/release/Palllladium/freehand-sidebar)](https://github.com/Palllladium/freehand-sidebar/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/Palllladium/freehand-sidebar/ci.yml?label=CI)](https://github.com/Palllladium/freehand-sidebar/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Three Freehand chats. One VS Code sidebar.** Use local or cloud models, inspect tools and review changes without leaving your editor.
+**Use [Microsoft Freehand](https://github.com/microsoft/FreeHand) in the VS Code sidebar on Windows.**
+
+Freehand runs in WSL. Open a chat from your existing project history, send a selection from the editor, and review the resulting diff beside your code. Sidebar uses your Freehand sessions and model connections, so you don't have to start over or copy a transcript into a new chat.
 
 [Install from Marketplace](https://marketplace.visualstudio.com/items?itemName=palllladium.freehand-sidebar) · Windows x64 · WSL · VS Code 1.150+
 
-[![Resize and collapse three Freehand chats](docs/social-preview.png)](docs/demo.gif)
+[![Freehand Sidebar in VS Code on Windows with WSL](docs/social-preview.png)](docs/demo.gif)
 
 [Watch the short demo](docs/demo.gif) · [Guide](docs/guide.md) · [Compatibility](docs/compatibility.md) · [Roadmap](docs/roadmap.md) · [Privacy notice](PRIVACY.md)
+
+## What you can do
+
+- **Work with local or cloud models.** Connect an OpenAI-compatible server such as Ollama or LM Studio, or use an account or API connection configured in Freehand.
+- **Follow a long task.** Inspect commands and their output, check context usage, and jump to a request or Markdown heading from the session outline.
+- **Ask a side question.** Branch from an earlier reply without changing the original conversation. Keep up to three chats visible, resize them or collapse a running chat to its status.
+- **Review edits.** Inspect changed files and undo a turn’s edits without losing the chat. Branching a conversation doesn't isolate files; use a separate Git worktree for independent edits.
 
 ## Get started
 
 1. Install [Freehand](https://github.com/microsoft/FreeHand) in WSL. Put `freehand` on your Linux `PATH` or in `~/.local/bin`.
-2. Install the extension. Press **Ctrl+P**, enter `view Freehand` and select **Freehand**.
-3. Connect a model in **Settings → Models**. Select **New session**, then **Open chat below** to stack chats.
+2. Install the extension in VS Code on Windows. Press **Ctrl+P**, enter `view Freehand` and select **Freehand**.
+3. Resume a session or choose **New session**. No model yet? Open **Settings → Models**.
 
-Only open trusted projects. Freehand can read files, execute commands and send content to your provider. Chats can edit the same files; use separate worktrees to isolate changes.
+Try selecting a function in your editor and running **Freehand: Add Editor Selection to Chat** from the Command Palette. To keep another conversation in view, choose **Open chat below**.
+
+Only open trusted projects. Freehand can read files, execute commands and send content to the selected provider.
 
 ## What's new in 1.1.5
 
