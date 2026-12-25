@@ -54,6 +54,8 @@ Reply model labels appear for turns observed by this extension. Freehand 0.1.3 d
 
 ## Settings and troubleshooting
 
+For **Freehand: Check Freehand Compatibility**, optional alerts and version-pinned WSL installs, see [compatibility and updates](compatibility.md). Both automatic options are off by default.
+
 - **Skills** manages personal skills. **MCP** adds command or HTTP servers and checks tools. For privacy only the executable or URL origin is shown and copied. Replacing a server requires its complete configuration.
 - **Activity** lists running chats and estimated input/output tokens. **ChatGPT Usage** shows subscription limits when the Codex CLI is signed in inside the same WSL environment. This is the Codex CLI account, not necessarily the chat account. Freehand 0.1.3 does not report quotas for other providers. Switching chat models does not switch this meter. Auto-connect checks limits in the background. Results are reused for one minute; refresh manually for a new check.
 - **Project** shows Git status and project scripts. Running a script opens a WSL terminal after confirmation. **Storage** restores chats from Freehand's trash and lists standalone workspaces.

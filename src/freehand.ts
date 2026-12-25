@@ -2,6 +2,7 @@ import { rasterData } from './temp-image';
 export interface FreehandConnection {
   origin: string;
   token: string;
+  stale?: boolean;
 }
 
 interface StateResponse {

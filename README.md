@@ -18,9 +18,9 @@
 
 Only open trusted projects. Freehand can read files, execute commands and send content to your provider. Chats can edit the same files; use separate worktrees to isolate changes.
 
-## What's new in 1.1.4
+## What's new in 1.1.5
 
-Scroll through fully formatted history, copy text while replies stream and **Shift+drag** files into a chat.
+Check for compatibility notices or opt in to a [version-pinned WSL runtime](docs/compatibility.md). Your existing CLI stays unchanged.
 
 | Sessions · Resume a project | Chat · Inspect commands, math and code |
 | --- | --- |

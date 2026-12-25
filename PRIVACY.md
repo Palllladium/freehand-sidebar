@@ -14,6 +14,11 @@ Applies to Freehand Sidebar 1.1 for Windows x64 with WSL. This is an independent
 - Selected text and attached UTF-8 content can become part of the prompt. Attached images can be sent to Freehand and the model. Other files may be referenced by path and read later by tools. Review the draft before sending it.
 - To display a Markdown image near the viewport, the panel can request a local file through Freehand's session API. In trusted, automatically connected workspaces it can also read supported screenshots from Windows Temp. The panel does not automatically download external Markdown images. Rendering a preview is distinct from attaching an image to a message.
 
+## Optional compatibility and runtime features (1.1.5+)
+
+- **Compatibility.** The command **Freehand: Check Freehand Compatibility** or optional daily alerts fetch the same public JSON file from `raw.githubusercontent.com` over HTTPS. GitHub receives ordinary network metadata, including your IP address. No chat, path, credential, account or local version is appended. Matching happens locally. VS Code retains a cached bulletin, timestamp and the last notice identifier (including the version pair) in extension global state. Opening an issue or guide opens GitHub in your browser.
+- **Managed runtime.** Off by default. When enabled, `uv` in WSL downloads a pinned Freehand package and dependencies from the configured Python package index on first use and pin changes. The package host receives ordinary download metadata. Executables are kept in `~/.local/share/freehand-sidebar/` separately from your CLI. Freehand data, credentials and daemon are still shared. Disabling or uninstalling Sidebar does not remove these files.
+
 ## Retention and controls
 
 Freehand Sidebar has no built-in analytics, advertising, tracking pixels or crash-reporting service. This does not cover VS Code, Marketplace, Freehand, the Codex CLI, model providers or third-party tools. Their telemetry, retention and deletion policies are independent.

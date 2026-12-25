@@ -479,3 +479,29 @@ test('resizing balances adjacent panes without changing the third pane', () => {
   assert.ok(rows[2].weight>0);
   assert.equal(rows[0].weight+rows[2].weight,2);
 });
+
+test('advisories match exact versions and can only open issues in the public Sidebar repo', () => {
+  const { parseAdvisories, compatibility } = require('../out/compatibility');
+  const row = { sidebar:'1.1.5', freehand:'0.1.6', issue:15, phase:'fixing', url:'https://example.com' };
+  const parsed = parseAdvisories([row]);
+  assert.equal(compatibility(parsed,'1.1.5','0.1.6').url,'https://github.com/Palllladium/freehand-sidebar/issues/15');
+  assert.equal(compatibility(parsed,'1.1.4','0.1.6'),undefined);
+  assert.equal(compatibility(parsed,'1.1.5','0.1.60'),undefined);
+  for (const bad of [{phase:'exec'},{issue:'15'},{issue:-1},{sidebar:'*'},{freehand:'0.1.6/bad'}])
+    assert.throws(() => parseAdvisories([{...row,...bad}]));
+  assert.deepEqual(parseAdvisories([]),[]);
+  parseAdvisories(require('../docs/advisories.json'));
+});
+
+test('managed launch uses a release pin and never replaces an existing WSL wrapper', async () => {
+  const { managedLaunch, connectToWsl, launchArgs } = require('../out/wsl');
+  const { runtimePin } = require('../out/compatibility');
+  assert.match(runtimePin,/^\d+\.\d+\.\d+$/);
+  assert.ok(managedLaunch.includes('freehand-ai=='+runtimePin));
+  assert.match(managedLaunch,/UV_TOOL_DIR=.*UV_TOOL_BIN_DIR=/);
+  assert.ok(launchCommand(true).includes('flock --close --wait 50 "$lock" /bin/bash -c "$1"'));
+  await assert.rejects(connectToWsl({managed:true, launcher:'/my/wrapper', launcherArgs:''}), /custom WSL launcher/);
+  const wrapper = { launcher:'/my/wrapper name', launcherArgs:'start $(literal) {runtime}' };
+  assert.deepEqual(launchArgs({...wrapper,managed:true}).slice(4),[managedLaunch,wrapper.launcher,'start','$(literal)']);
+  assert.deepEqual(launchArgs(wrapper).slice(4),[wrapper.launcher,'start','$(literal)','freehand']);
+});

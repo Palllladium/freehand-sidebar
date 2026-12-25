@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.5
+
+- Opt in to a separate WSL installation of Freehand 0.1.6.
+- Check version-specific advisories and get notified when a busy server delays an update.
+
 ## 1.1.4
 
 - Format Markdown and reasoning on open to keep long chats stable while scrolling.

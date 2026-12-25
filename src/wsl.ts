@@ -1,3 +1,4 @@
+import { runtimePin } from './compatibility';
 import { execFile } from 'node:child_process';
 import { join, posix } from 'node:path';
 import { promisify } from 'node:util';
@@ -25,6 +26,7 @@ export interface WslSettings {
   launcherArgs: string;
   projectChecks: Record<string, string[]>;
   legacyCheck: boolean;
+  managed?: boolean;
 }
 
 async function runWsl(settings: WslSettings, args: string[], timeout: number): Promise<string> {
@@ -49,22 +51,51 @@ async function runWsl(settings: WslSettings, args: string[], timeout: number): P
 // A graphical launch has no interactive shell setup. Use the user's WSL Node, if installed
 // with NVM, because Freehand starts coding agents that need it. One stable lock file keeps
 // concurrent windows from launching duplicate servers even when launch paths differ.
-export function launchCommand(): string {
+// This script runs under the same lock as the ordinary launcher. Each pin has
+// its own uv tool directory. Keep older installs intact for rollback.
+export const managedLaunch = `set -eu
+base="$HOME/.local/share/freehand-sidebar/${runtimePin}"
+export UV_TOOL_DIR="$base/tools" UV_TOOL_BIN_DIR="$base/bin"
+bin="$UV_TOOL_BIN_DIR/freehand"
+if [ ! -x "$bin" ]; then
+  uv --no-config --no-progress tool install --no-python-downloads --python '>=3.10' 'freehand-ai==${runtimePin}' >&2
+fi
+if [ "$#" -gt 0 ]; then exec "$@" "$bin" web --background; fi
+exec "$bin" web --background`;
+
+export function launchCommand(managed = false): string {
   return 'if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh" --no-use; '
     + 'nvm use --silent default >/dev/null 2>&1; fi; '
     + 'export PATH="$HOME/.local/bin:$PATH"; cd "$HOME" || exit 1; '
     + 'mkdir -p "$HOME/.cache"; lock="$HOME/.cache/freehand-sidebar.lock"; '
-    + 'if [ -n "$1" ]; then exec /usr/bin/flock --close --wait 50 "$lock" "$@" web --background; fi; '
-    + 'freehand_bin=$(command -v freehand) || exit 127; exec /usr/bin/flock --close --wait 50 "$lock" "$freehand_bin" web --background';
+    + (managed ? 'exec /usr/bin/flock --close --wait 50 "$lock" /bin/bash -c "$1" freehand-sidebar "${@:2}"'
+    : 'if [ -n "$1" ]; then exec /usr/bin/flock --close --wait 50 "$lock" "$@" web --background; fi; '
+    + 'freehand_bin=$(command -v freehand) || exit 127; exec /usr/bin/flock --close --wait 50 "$lock" "$freehand_bin" web --background');
+}
+
+// A wrapper must explicitly accept a final executable path before `web`.
+// Never bypass a wrapper, pass it executable shell text or rewrite its file.
+export function launchArgs(settings: WslSettings) {
+  const args = settings.launcher ? settings.launcherArgs.split(/\s+/).filter(Boolean) : [];
+  const launcher = settings.launcher ? [settings.launcher, ...args] : [];
+  const placeholder = launcher.at(-1) === '{runtime}';
+  if (settings.managed && launcher.length && !placeholder) {
+    throw new Error('Managed Freehand cannot replace a custom WSL launcher. Disable managedRuntime or configure a wrapper that accepts {runtime}.');
+  }
+  if (placeholder) launcher.pop();
+  const command = settings.managed ? [managedLaunch, ...launcher] : [...launcher, ...(placeholder ? ['freehand'] : [])];
+  return ['/bin/bash', '-c', launchCommand(settings.managed), 'freehand-sidebar', ...command];
 }
 
 export async function connectToWsl(settings: WslSettings) {
-  // 90 s leaves room for the 50 s flock wait plus a cold WSL boot and server startup.
-  const args = settings.launcher ? settings.launcherArgs.split(/\s+/).filter(Boolean) : [];
-  const stdout = await runWsl(settings, ['/bin/bash', '-c', launchCommand(), 'freehand-sidebar', settings.launcher, ...args], 90000);
+  // Allow extra time for the optional first package download.
+  const stdout = await runWsl(settings, launchArgs(settings), settings.managed ? 180000 : 90000).catch(error => {
+    if (!settings.managed) throw error;
+    throw new Error(`Could not start managed Freehand ${runtimePin}. Check uv, Python 3.10+ and package access in WSL, or disable managedRuntime.`);
+  });
   try {
-    const { url } = JSON.parse(stdout) as { url: string };
-    return parseSignInLink(url);
+    const { url, stale } = JSON.parse(stdout) as { url: string; stale?: boolean };
+    return { ...parseSignInLink(url), stale: stale === true };
   } catch {
     throw new Error('The WSL launcher did not return a local Freehand sign-in URL.');
   }

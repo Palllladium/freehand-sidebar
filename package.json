@@ -1,7 +1,7 @@
 {
   "name": "freehand-sidebar",
   "displayName": "Freehand Sidebar",
-  "description": "Freehand AI agents for VS Code on Windows x64 with WSL. Chat with local and cloud models, inspect tool activity, and review code changes.",
+  "description": "Run up to three Freehand sessions in one VS Code sidebar. Use local or cloud models and review code changes. Windows x64 + WSL.",
   "icon": "media/icon.png",
   "keywords": [
     "freehand",
@@ -24,7 +24,7 @@
   "os": [
     "win32"
   ],
-  "version": "1.1.4",
+  "version": "1.1.5",
   "overrides": {
     "katex": "0.19.1"
   },
@@ -113,6 +113,11 @@
         "command": "freehandSidebar.shutdownWsl",
         "title": "Shut Down WSL",
         "category": "Freehand"
+      },
+      {
+        "command": "freehandSidebar.checkCompatibility",
+        "title": "Check Freehand Compatibility",
+        "category": "Freehand"
       }
     ],
     "configuration": {
@@ -167,6 +172,18 @@
               "minLength": 1
             }
           }
+        },
+        "freehandSidebar.compatibilityAlerts": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Check the public GitHub compatibility bulletin in the background once a day. Versions are compared locally. No installation or telemetry."
+        },
+        "freehandSidebar.managedRuntime": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Use a separate WSL Freehand installation pinned to this Sidebar release. Requires uv and Python 3.10+. Downloads packages on first use and pin changes. Shares your Freehand profile and background server. Custom launchers must explicitly support {runtime}."
         }
       }
     },

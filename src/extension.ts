@@ -1,3 +1,4 @@
+import { compatibility, compatibilityPage, fetchAdvisories, parseAdvisories } from './compatibility';
 import { localImagePath } from './local-image';
 import { tempImage } from './temp-image';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,6 +23,51 @@ import { localModels, wslExecutable, checkProject, connectToWsl, findLocalSource
 export function activate(context: vscode.ExtensionContext) {
   let connection: FreehandConnection | undefined;
   let manual = false;
+  let staleNotice = false;
+  let pendingBulletin: ReturnType<typeof fetchAdvisories> | undefined;
+  async function checkCompatibility(interactive: boolean) {
+    const version = connection && shared.overview?.version;
+    if (!version) {
+      if (interactive && await vscode.window.showInformationMessage('No connected Freehand server.', 'Compatibility guide')) {
+        await vscode.env.openExternal(vscode.Uri.parse(compatibilityPage));
+      }
+      return;
+    }
+    const sidebar = context.extension.packageJSON.version as string;
+    const cache = context.globalState.get<{ at: number; items: unknown }>('compatibility.v1');
+    const age = cache ? Date.now() - cache.at : Infinity;
+    let rows;
+    try {
+      if (!interactive && cache && age >= 0 && age < 86400000) {
+        rows = parseAdvisories(cache.items);
+      } else {
+        pendingBulletin ??= fetchAdvisories().finally(() => { pendingBulletin = undefined; });
+        rows = await pendingBulletin;
+        await context.globalState.update('compatibility.v1', { at: Date.now(), items: rows });
+      }
+    } catch {
+      if (interactive) void vscode.window.showWarningMessage('Could not check the public compatibility bulletin.');
+      return;
+    }
+    if (!connection || shared.overview?.version !== version) return;
+    const notice = compatibility(rows, sidebar, version);
+    if (!interactive && (!notice || context.globalState.get('lastAdvisory') === notice.key)) return;
+    if (notice) await context.globalState.update('lastAdvisory', notice.key);
+    const action = notice ? 'View issue' : 'Compatibility guide';
+    const selected = notice && notice.phase !== 'fixed'
+      ? await vscode.window.showWarningMessage(notice.message, action)
+      : await vscode.window.showInformationMessage(notice?.message ?? 'No published advisory for this pair. This is not a compatibility guarantee.', action);
+    if (selected === action) await vscode.env.openExternal(vscode.Uri.parse(notice?.url ?? compatibilityPage));
+  }
+  function automaticCheck() {
+    if (vscode.workspace.getConfiguration('freehandSidebar').get('compatibilityAlerts', false)) {
+      void checkCompatibility(false).catch(() => undefined);
+    }
+  }
+  const dailyCheck = setInterval(automaticCheck, 86400000);
+  dailyCheck.unref();
+  context.subscriptions.push({ dispose: () => clearInterval(dailyCheck) });
+  context.subscriptions.push(vscode.commands.registerCommand('freehandSidebar.checkCompatibility', () => checkCompatibility(true)));
   let view: vscode.WebviewView | undefined;
   let autoStart = true;
   let settingsBusy = false;
@@ -210,6 +256,11 @@ export function activate(context: vscode.ExtensionContext) {
     }
     if (previousScope && previousScope !== scope) for (const pane of panes.values()) pane.reset(true);
     broadcast({ connected: true, overview, scope, environment: manual ? undefined : 'WSL', status: '', usageAt: undefined, usage: undefined, usageChecked: false, usageLoading: false, usageError: undefined });
+    if (active.stale && !staleNotice) {
+      staleNotice = true;
+      void vscode.window.showInformationMessage('Freehand is still using an older server for active work. Reconnect after it finishes to use the new build.');
+    }
+    automaticCheck();
     if (!manual) void current().handle({ type: 'usage' });
     const ids = new Map(restore?.sessions);
     await Promise.all([...panes].map(([key, pane]) => {
@@ -1083,6 +1134,7 @@ export function activate(context: vscode.ExtensionContext) {
 function wslSettings(): WslSettings {
   const config = vscode.workspace.getConfiguration('freehandSidebar');
   return {
+    managed: config.get('managedRuntime', false),
     distro: config.get('wslDistro', ''),
     user: config.get('wslUser', ''),
     launcher: config.get('wslLauncher', ''),
