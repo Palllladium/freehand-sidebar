@@ -11,7 +11,7 @@
 
 ## What the monitor checks
 
-Daily and on release, GitHub Actions downloads the latest public Windows VSIX, extracts its API client, and installs the latest stable `freehand-ai` on a disposable Linux runner. It checks daemon startup and reuse, history, branching, images, three event subscriptions, worktrees, settings, skills and a dummy MCP server. No user chats, credentials or model calls. This does not test the Windows extension host, provider login, inference or custom launchers.
+Daily and on release, GitHub Actions downloads the latest public Windows VSIX, extracts its API client, and installs the latest stable `freehand-ai` on a disposable Linux runner. It checks daemon startup and reuse, history, branching, images, three event subscriptions, worktrees, settings, skills and a dummy MCP server. An in-process test provider on loopback exercises model discovery, streaming and cancellation. No user chats, credentials or real model calls. This does not test the Windows extension host, provider login, inference or custom launchers.
 
 Two failed smoke attempts on a scheduled or release run trigger a public triage issue for that version pair. Installation and infrastructure failures stay in Actions. A failing run is **not** a confirmed incompatibility. Subscribe to the relevant issue for progress. Maintainers review reports before publishing version-specific alerts.
 

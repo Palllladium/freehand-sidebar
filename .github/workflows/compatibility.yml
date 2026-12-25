@@ -50,10 +50,10 @@ jobs:
           echo "### Sidebar $SIDEBAR / Freehand $version · Linux API smoke test" >> "$GITHUB_STEP_SUMMARY"
       - id: smoke
         continue-on-error: true
-        run: python scripts/check-launch.py && node scripts/check-wsl.cjs --linux
+        run: python scripts/check-launch.py && node scripts/check-wsl.cjs --linux --fixture
       - id: retry
         if: steps.smoke.outcome == 'failure'
-        run: python scripts/check-launch.py && node scripts/check-wsl.cjs --linux
+        run: python scripts/check-launch.py && node scripts/check-wsl.cjs --linux --fixture
 
   # Only this fresh job can file issues. It never checks out or executes package code.
   report:

@@ -25,6 +25,33 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}),flush=True)
 """)
     from freehand import server,session
+    if '--fixture' in sys.argv:
+        from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+        import json
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self,*args): pass
+            def do_GET(self):
+                payload=json.dumps({'data':[{'id':'local-qa'}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type','application/json')
+                self.end_headers()
+                self.wfile.write(payload)
+            def do_POST(self):
+                body=json.loads(self.rfile.read(int(self.headers['content-length'])))
+                if 'Count from 1 to 300' in str(body): time.sleep(2)
+                self.send_response(200)
+                self.send_header('Content-Type','text/event-stream')
+                self.end_headers()
+                def chunk(delta,stop=None):
+                    event={'choices':[{'index':0,'delta':delta,'finish_reason':stop}]}
+                    return ('data: '+json.dumps(event)+'\n\n').encode()
+                try:
+                    self.wfile.write(chunk({'role':'assistant','content':'SIDEBAR_'}) + chunk({'content':'OK'}) +
+                                     chunk({},'stop') + b'data: [DONE]\n\n')
+                except OSError: pass  # interrupted request
+        provider=ThreadingHTTPServer(('127.0.0.1',0),Provider)
+        threading.Thread(target=provider.serve_forever,daemon=True).start()
+        print(provider.server_port,flush=True)
     subprocess.run(['git','init','-q','-b','main'],check=True)
     subprocess.run(['git','-c','user.name=Test','-c','user.email=test@example.com','commit','--allow-empty','-qm','Initial'],check=True)
     session.set_trust(wd, True)
@@ -42,11 +69,14 @@ for line in sys.stdin:
 
 async function main() {
   const linux = process.argv.includes('--linux');
-  const proc = spawn(linux ? 'python' : 'wsl.exe', linux ? ['-c', script] : ['--exec', 'sh', '-c',
+  const fixture = linux && process.argv.includes('--fixture');
+  const proc = spawn(linux ? 'python' : 'wsl.exe', linux ? ['-c', script, ...(fixture ? ['--fixture'] : [])] : ['--exec', 'sh', '-c',
     'exec "$HOME/.local/share/uv/tools/freehand-ai/bin/python" -c "$1"', 'check', script],
   { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
   try {
+    const port = fixture ? Number((await lines.next()).value) : 8100;
+    if (fixture) assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
     const con = api.parseSignInLink((await lines.next()).value);
     const overview = await api.readOverview(con);
     console.log('Freehand API', overview.version);
@@ -112,9 +142,9 @@ async function main() {
     assert.equal((await settings({ action: 'tools', name: 'qa' }))[0].name, 'hello');
     await settings({ action: 'removeServer', name: 'qa' });
     console.log('Skills and MCP tool discovery OK');
-    if (process.argv.includes('--basalt')) {
-      const [model] = await require('../out/wsl').localModels({});
-      await settings({ action: 'addConnection', provider: 'openai-chat', address: 'http://127.0.0.1:8100/v1',
+    if (fixture || process.argv.includes('--basalt')) {
+      const [model] = fixture ? [{id:'local-qa', context:32000}] : await require('../out/wsl').localModels({});
+      await settings({ action: 'addConnection', provider: 'openai-chat', address: `http://127.0.0.1:${port}/v1`,
         name: 'Local QA', model: model.id, context: model.context, key: '' });
       const profile = (await settings({ action: 'connections' })).find(p => p.name === 'Local QA');
       const found = await settings({ action: 'discover', id: profile.id });
@@ -126,20 +156,20 @@ async function main() {
       assert.equal(chat.state.model, model.id);
       assert.equal(chat.state.context_window, model.context);
       assert.ok((await api.readModels(con, created.id)).models.includes(model.id));
-      console.log('Basalt discovery, activation and context OK', model.id, model.context);
-      if (process.argv.includes('--generate')) {
+      console.log('Local discovery, activation and context OK', model.id, model.context);
+      if (fixture || process.argv.includes('--generate')) {
         const stop = new AbortController();
         const events = new Set();
         let sent;
         await api.streamEvents(con, created.id, globalThis.AbortSignal.any([stop.signal, globalThis.AbortSignal.timeout(120000)]), event => {
           events.add(event.type);
-          if (event.type === 'hello') sent = api.sendMessage(con, created.id, 'Reply with just BASALT_OK. Do not use any tools.');
+          if (event.type === 'hello') sent = api.sendMessage(con, created.id, 'Reply with just SIDEBAR_OK. Do not use any tools.');
           if (event.type === 'idle' && events.has('turn_end')) stop.abort();
         }).catch(error => { if (!stop.signal.aborted) throw error; });
         await sent;
         console.log('Stream events', [...events]);
         const result = await api.readConversation(con, created.id);
-        assert.ok(result.history.some(e => (e.text || e.summary || '').includes('BASALT_OK') && ['assistant','finish'].includes(e.type)));
+        assert.ok(result.history.some(e => (e.text || e.summary || '').includes('SIDEBAR_OK') && ['assistant','finish'].includes(e.type)));
         assert.ok(events.has('text'));
         const stopChat = await api.createSession(con, original.state.cwd);
         const controller = new AbortController();
