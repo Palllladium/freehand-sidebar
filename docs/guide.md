@@ -50,6 +50,12 @@ Markdown images near the viewport load through Freehand's session file API. Use 
 | Review changes | Select a file or the checkpoint header. **Undo** restores the latest file changes and keeps the conversation. **Rewind** previews earlier restore options. |
 | Export | Open the chat's actions menu for Markdown or HTML. `/export` saves Markdown. |
 
+### Context in a narrow sidebar
+
+The ring stays visible below the prompt. At 394 px or narrower the percentage moves into the popover. Click the ring for the last reported count and configured window. The breakdown is an estimate, not a hard limit on the next prompt: Freehand can compact history.
+
+![The same context indicator at 440 and 340 px, with the token breakdown open](screenshots/context.png)
+
 Reply model labels appear for turns observed by this extension. Freehand 0.1.3 does not include historical model IDs in its timeline. Disable background completion notifications with `freehandSidebar.notifyWhenDone`.
 
 ## Settings and troubleshooting

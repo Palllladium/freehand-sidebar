@@ -1,7 +1,7 @@
 {
   "name": "freehand-sidebar",
   "displayName": "Freehand Sidebar",
-  "description": "Freehand AI agents for VS Code on Windows x64 with WSL. Chat with local and cloud models, inspect tool activity, and review code changes.",
+  "description": "Freehand in the VS Code sidebar for Windows + WSL. Resume project chats, use local or cloud models, and review changes next to your code.",
   "icon": "media/icon.png",
   "keywords": [
     "freehand",
