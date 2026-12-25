@@ -41,19 +41,24 @@ for line in sys.stdin:
 `;
 
 async function main() {
-  const proc = spawn('wsl.exe', ['--exec', 'sh', '-c',
+  const linux = process.argv.includes('--linux');
+  const proc = spawn(linux ? 'python' : 'wsl.exe', linux ? ['-c', script] : ['--exec', 'sh', '-c',
     'exec "$HOME/.local/share/uv/tools/freehand-ai/bin/python" -c "$1"', 'check', script],
   { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
   try {
     const con = api.parseSignInLink((await lines.next()).value);
+    const overview = await api.readOverview(con);
+    console.log('Freehand API', overview.version);
     const settings = operation => settingsRequest(con, operation, undefined, {});
     const [row] = await settings({ action: 'tasks' });
     const id = row.id;
     const original = await api.readConversation(con, id);
+    assert.equal(original.state.id, id);
+    assert.ok(original.history.some(entry => entry.text === 'QA test'));
     assert.match(await api.readReplyImage(con, id, 'image test.png'), /^data:image\/png;base64,/);
     await assert.rejects(api.readReplyImage(con, id, 'not.png'));
-    console.log('WSL relative image, spaces and rejected non-raster OK');
+    console.log('Relative image, spaces and rejected non-raster OK');
     for (const format of ['md', 'html']) {
       const file = await api.exportSession(con, id, format);
       assert.match(Buffer.from(file).toString(), /Sample reply/);

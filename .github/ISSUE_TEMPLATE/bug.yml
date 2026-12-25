@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a reproducible Sidebar or Freehand compatibility problem.
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Use a demo project. Remove API keys, localhost sign-in URLs, personal paths, logs and chat details. Never upload your Freehand profile.
+  - type: input
+    id: versions
+    attributes:
+      label: Sidebar and Freehand versions
+      description: Check Extensions and Sidebar Settings → Server. The running server can differ from the installed CLI.
+      placeholder: Sidebar 1.1.4, server 0.1.6
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: VS Code, Windows and WSL distribution
+      placeholder: VS Code 1.150, Windows 11 x64, Ubuntu (WSL2), automatic connection
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Mention the number of open chats and whether another agent was busy, if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: If you tried the same steps in Freehand Web, did they behave differently?
+    validations:
+      required: true

@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to a Freehand workflow inside VS Code.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe a concrete example without sharing private project details.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would make this easier?
+      description: Include any workaround and how you would know the problem is solved.
+    validations:
+      required: true

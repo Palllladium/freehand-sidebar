@@ -1,22 +1,26 @@
 # Freehand Sidebar
 
-**Windows x64 · WSL · VS Code 1.150+**
+[![Release](https://img.shields.io/github/v/release/Palllladium/freehand-sidebar)](https://github.com/Palllladium/freehand-sidebar/releases/latest) [![CI](https://img.shields.io/github/actions/workflow/status/Palllladium/freehand-sidebar/ci.yml?label=CI)](https://github.com/Palllladium/freehand-sidebar/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Work with up to three Freehand AI agents in one VS Code sidebar. Connect local or cloud models, inspect tool calls and review changes.
+**Three Freehand chats. One VS Code sidebar.** Use local or cloud models, inspect tools and review changes without leaving your editor.
+
+[Install from Marketplace](https://marketplace.visualstudio.com/items?itemName=palllladium.freehand-sidebar) · Windows x64 · WSL · VS Code 1.150+
+
+[![Resize and collapse three Freehand chats](docs/social-preview.png)](docs/demo.gif)
+
+[Watch the short demo](docs/demo.gif) · [Guide](docs/guide.md) · [Compatibility](docs/compatibility.md) · [Roadmap](docs/roadmap.md) · [Privacy notice](PRIVACY.md)
+
+## Get started
+
+1. Install [Freehand](https://github.com/microsoft/FreeHand) in WSL. Put `freehand` on your Linux `PATH` or in `~/.local/bin`.
+2. Install the extension. Press **Ctrl+P**, enter `view Freehand` and select **Freehand**.
+3. Connect a model in **Settings → Models**. Select **New session**, then **Open chat below** to stack chats.
+
+Only open trusted projects. Freehand can read files, execute commands and send content to your provider. Chats can edit the same files; use separate worktrees to isolate changes.
 
 ## What's new in 1.1.4
 
 Scroll through fully formatted history, copy text while replies stream and **Shift+drag** files into a chat.
-
-## Get started
-
-1. Install [Freehand](https://github.com/microsoft/FreeHand) in WSL. Make sure `freehand` is on your Linux `PATH` or in `~/.local/bin`.
-2. Install **Freehand Sidebar** in VS Code. Press **Ctrl+P**, enter `view Freehand` and select **Freehand**.
-3. Connect a model in **Settings → Models** and choose **New session**. Use **Open chat below** to stack chats.
-
-Open only trusted workspaces. Freehand runs in WSL, can read files and execute commands, and sends chat content to your chosen provider.
-
-[User guide](docs/guide.md) · [Changelog](CHANGELOG.md) · [Privacy notice](PRIVACY.md)
 
 | Sessions · Resume a project | Chat · Inspect commands, math and code |
 | --- | --- |
@@ -24,6 +28,4 @@ Open only trusted workspaces. Freehand runs in WSL, can read files and execute c
 | **Models · Connect cloud and local models** | **Review · Inspect changes, undo or branch** |
 | ![Models and provider connections](docs/screenshots/models.png) | ![Checkpoint changes, Undo and Branch actions](docs/screenshots/review.png) |
 
-![Two open chats and a collapsed pane](docs/screenshots/workspace.png)
-
-Screenshots use demo data. This independent extension is not an official Microsoft or Freehand product.
+Demo data only. Independent extension, not an official Microsoft or Freehand product. [Changelog](CHANGELOG.md)

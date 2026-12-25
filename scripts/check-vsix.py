@@ -53,9 +53,15 @@ def main():
         require(f"## What's new in {version}" in readme, 'missing current Marketplace highlights')
         images = re.findall(r'!\[[^\]]*\]\(([^)]+)\)', readme)
         repo = manifest['repository']['url'].removesuffix('.git')
-        gallery = [f'docs/screenshots/{name}.png' for name in ('sessions', 'chat', 'models', 'review', 'workspace')]
+        gallery = ['docs/social-preview.png'] + [f'docs/screenshots/{name}.png' for name in ('sessions', 'chat', 'models', 'review')]
         urls = [repo + '/raw/HEAD/' + f for f in gallery]
-        require(images == urls, 'unexpected README image URLs')
+        badges = ['https://img.shields.io/github/v/release/Palllladium/freehand-sidebar',
+                  'https://img.shields.io/github/actions/workflow/status/Palllladium/freehand-sidebar/ci.yml?label=CI',
+                  'https://img.shields.io/badge/license-MIT-blue']
+        require(images == badges + urls, 'unexpected README image URLs')
+        require(repo + '/blob/HEAD/docs/demo.gif' in readme, 'missing demo link')
+        demo = (root / 'docs/demo.gif').read_bytes()
+        require(demo.startswith(b'GIF89a') and len(demo) < 1024 * 1024, 'check demo size and format')
         privacy = repo + '/blob/HEAD/PRIVACY.md'
         require(f'[Privacy notice]({privacy})' in readme, 'missing public privacy notice link')
         for f, url in zip(gallery, urls):

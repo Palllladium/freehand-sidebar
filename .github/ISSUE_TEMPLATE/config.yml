@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Compatibility checks and update guidance
+    url: https://github.com/Palllladium/freehand-sidebar/blob/main/docs/compatibility.md
+    about: Check the current API monitor and known issues before reporting a regression.

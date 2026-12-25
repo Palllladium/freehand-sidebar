@@ -1,0 +1,78 @@
+name: Freehand compatibility
+on:
+  schedule:
+    - cron: '27 6 * * *'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+concurrency:
+  group: freehand-compatibility
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      pair: ${{ steps.versions.outputs.pair }}
+      repeated: ${{ steps.retry.outcome }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Extract the latest released Sidebar client, not the development build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          vsix="freehand-sidebar-win32-x64-${tag#v}.vsix"
+          gh release download "$tag" -p "$vsix"
+          unzip -q -j "$vsix" 'extension/out/*.js' -d out
+          echo "SIDEBAR=${tag#v}" >> "$GITHUB_ENV"
+      - name: Install latest stable Freehand in the disposable runner
+        run: python -m pip install --disable-pip-version-check freehand-ai
+      - id: versions
+        run: |
+          version=$(python -c 'from importlib.metadata import version;print(version("freehand-ai"))')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "pair=Sidebar $SIDEBAR / Freehand $version" >> "$GITHUB_OUTPUT"
+          echo "### Sidebar $SIDEBAR / Freehand $version · Linux API smoke test" >> "$GITHUB_STEP_SUMMARY"
+      - id: smoke
+        continue-on-error: true
+        run: python scripts/check-launch.py && node scripts/check-wsl.cjs --linux
+      - id: retry
+        if: steps.smoke.outcome == 'failure'
+        run: python scripts/check-launch.py && node scripts/check-wsl.cjs --linux
+
+  # Only this fresh job can file issues. It never checks out or executes package code.
+  report:
+    needs: check
+    if: always() && needs.check.outputs.repeated == 'failure' && github.repository == 'Palllladium/freehand-sidebar' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      issues: write
+    steps:
+      - name: File one triage issue per affected pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PAIR: ${{ needs.check.outputs.pair }}
+        run: |
+          [[ $PAIR =~ ^Sidebar\ [0-9]+\.[0-9]+\.[0-9]+\ /\ Freehand\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+          title="Compatibility check failed: $PAIR"
+          titles=$(gh issue list --state open --limit 500 --json title --jq '.[].title')
+          if ! grep -Fxq "$title" <<< "$titles"; then
+            gh issue create --title "$title" --body "Two isolated API checks failed. This is a signal for review, not a confirmed regression. [Workflow run]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID). Please do not share sign-in links or private logs."
+          fi
