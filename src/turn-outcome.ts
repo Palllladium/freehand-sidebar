@@ -1,4 +1,11 @@
-export function turnNotice(event: Pick<FreehandEvent, 'status' | 'summary'>): string | undefined {
+export function turnNotice(event: Pick<FreehandEvent, 'status' | 'summary' | 'snapshot_warning'>): string | undefined {
+  // Upstream may skip the file snapshot even if the answer succeeded.
+  const warning = typeof event.snapshot_warning === 'string' ? event.snapshot_warning.trim() : '';
+  const message = statusMessage(event);
+  return warning ? [message, warning].filter(Boolean).join('\n') : message;
+}
+
+function statusMessage(event: Pick<FreehandEvent, 'status' | 'summary'>): string | undefined {
   switch (event.status) {
     case 'done': case 'replied': case 'idle': case 'running': case undefined: return;
     case 'stopped_usage_limit': return event.summary || 'Freehand reached the provider’s usage limit. Check ChatGPT Usage or your provider’s limits.';

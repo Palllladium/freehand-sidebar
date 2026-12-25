@@ -66,6 +66,13 @@ async function main() {
     const usage = await $('#usage-data').textContent();
     assert.match(usage, /Pro Lite · Codex CLI/);
     assert.match(usage, /90% left/); assert.match(usage, /Resets/); assert.doesNotMatch(usage, /Checked|Checking|Updating/);
+    const warning = 'File changes from this turn cannot be undone.';
+    state.conversation.history = [{type:'user',text:'Change one file'}, {type:'assistant',text:'Ready'},
+      {type:'turn_end',status:'replied',snapshot_warning:warning}];
+    state.revision++;
+    await page.evaluate(state => globalThis.postMessage({type:'state', state}, '*'), state);
+    await page.getByText(warning, {exact:true}).waitFor();
+    assert.equal(await $('#log .notice').count(), 1);
     assert.deepEqual(errors, []);
     console.log('Stable dialog, full path copy, narrow layout, reduced motion and quota UI OK');
   } finally { await browser.close(); }

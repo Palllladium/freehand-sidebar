@@ -4,6 +4,7 @@
 
 - Opt in to a separate WSL installation of Freehand 0.1.6.
 - Check version-specific advisories and get notified when a busy server delays an update.
+- Show a warning when Freehand skips a file checkpoint.
 
 ## 1.1.4
 

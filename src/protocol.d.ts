@@ -55,6 +55,7 @@ interface FreehandEvent {
   done?: boolean;
   status?: string;
   summary?: string;
+  snapshot_warning?: string | null;
   problem?: string;
   reason?: string;
   wait_s?: number;

@@ -161,6 +161,18 @@ test('keeps Freehand’s failure after history reload and identifies a turn with
   assert.equal(completeHistory(active), active);
 });
 
+test('surfaces missing file undo after a successful turn and one reload, without losing errors', () => {
+  const warning = 'File changes from this turn cannot be undone.';
+  const end = { type: 'turn_end', status: 'replied', snapshot_warning: warning };
+  const conversation = { state: { busy: false }, history: [{ type: 'user' }, { type: 'assistant', text: 'Ready' }] };
+  const restored = completeHistory(conversation, end);
+  assert.deepEqual(restored.history, [...conversation.history, end]);
+  assert.equal(completeHistory(restored, end), restored);
+  assert.equal(turnNotice(end), warning);
+  assert.equal(turnNotice({ ...end, snapshot_warning: null }), undefined);
+  assert.equal(turnNotice({ ...end, status: 'error', summary: 'Failed' }), 'Failed\n' + warning);
+});
+
 test('refreshes subscription usage explicitly and only returns the ChatGPT plan', async t => {
   const routes = [];
   const weekly = { minutes: 10080, used_percent: 28, resets_at: 1700000000 };
