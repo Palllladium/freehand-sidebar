@@ -205,9 +205,9 @@ async function main() {
       uri.setData('text/uri-list','file:///D:/Test%20Folder/test.md');
       const referenced = drop(chat.querySelector('#draft'), uri);
       return {accepted,referenced,other:root(0).querySelectorAll('#attachments button').length,
-        titles:[...chat.querySelectorAll('#attachments button')].map(el=>el.title)};
+        titles:[...chat.querySelectorAll('#attachments .file-chip')].map(el=>el.title)};
     });
-    assert.deepEqual(dropped,{accepted:true,referenced:true,other:0,titles:['Text contents','Local file reference: /mnt/d/Test Folder/test.md']});
+    assert.deepEqual(dropped,{accepted:true,referenced:true,other:0,titles:['Text contents: test.txt','Local file reference: /mnt/d/Test Folder/test.md']});
     console.log('File drop and URI-only reference isolated to destination pane OK');
     const parallel = await page.evaluate(async () => {
       const root = key => globalThis.document.querySelector(`[data-pane="${key}"]`).shadowRoot;

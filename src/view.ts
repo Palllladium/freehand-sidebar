@@ -9,7 +9,9 @@ import { sourceReference } from './source-reference';
 import { droppedReferences, decodeText, MAX_IMAGE_BYTES, MAX_MESSAGE_CHARS, MAX_MESSAGE_WITH_FILES, MAX_TEXT_BYTES, messageWithFiles, quotePath } from './attachments';
 import { turnNotice } from './turn-outcome';
 
+const palette = ['Amber', 'Mint', 'Blue', 'Rose', 'Lavender'];
 interface SavedView {
+  colors?: [string, number][]; hiddenProjects?: string[];
   drafts?: [string, string][]; favorites?: string[]; pins?: string[]; expanded?: string[]; sort?: boolean; dock?: boolean;
 }
 declare function acquireVsCodeApi(): {
@@ -26,6 +28,9 @@ const favorites = new Set(api.getState()?.favorites ?? []);
 const draftImages = new Map<string, FreehandImage[]>();
 const draftFiles = new Map<string, FreehandFile[]>();
 const expandedGroups = new Set(api.getState()?.expanded ?? []);
+const colors = new Map(api.getState()?.colors ?? []);
+const hiddenProjects = new Set(api.getState()?.hiddenProjects ?? []);
+const projectChanges = new EventTarget();
 const pins = new Set(api.getState()?.pins ?? []);
 let sortByName = Boolean(api.getState()?.sort);
 let dock = Boolean(api.getState()?.dock);
@@ -42,7 +47,8 @@ let draftTimer: ReturnType<typeof setTimeout> | undefined;
 function persistDrafts() {
   clearTimeout(draftTimer);
   draftTimer = undefined;
-  api.setState({ drafts: [...drafts].slice(-30), favorites: [...favorites], pins: [...pins], expanded: [...expandedGroups], sort: sortByName, dock });
+  api.setState({ colors: [...colors], hiddenProjects: [...hiddenProjects],
+    drafts: [...drafts].slice(-30), favorites: [...favorites], pins: [...pins], expanded: [...expandedGroups], sort: sortByName, dock });
 }
 function flushDrafts() { if (draftTimer !== undefined) persistDrafts(); }
 window.addEventListener('pagehide', flushDrafts);
@@ -78,6 +84,10 @@ function mount(controls: PaneControls): ChatView {
   const sessionMenu = byId('session-menu');
   const latest = byId<HTMLButtonElement>('latest');
   const scopeKey = (key: string) => JSON.stringify([state?.scope, key]);
+  function folderColor(path: string) {
+    const color = colors.get(scopeKey(path));
+    return color !== undefined && palette[color] ? `folder-${color}` : projectColor(path);
+  }
   const outline = setupOutline(root, signal, log, main, find.search, dock, value => { dock = value; persistDrafts(); });
   let indexPosition = 0;
   let searching = false;
@@ -368,6 +378,7 @@ function mount(controls: PaneControls): ChatView {
     draft.focus({ preventScroll: true });
   });
   const preferences = setupSettings({
+    folderColor,
     postMessage: message => host.postMessage(message), current: () => state,
     copy: (text, description) => copyButton(text, '', description),
     skillsChanged: () => { slashCommands = undefined; },
@@ -603,7 +614,58 @@ function mount(controls: PaneControls): ChatView {
     }
   }
 
-  function pinButton(path: string, render: () => void) {
+  function updateFolders() {
+    persistDrafts();
+    projectChanges.dispatchEvent(new Event('change'));
+  }
+  projectChanges.addEventListener('change', () => {
+    if (!state?.conversation) renderSessions(state?.overview);
+    const project = byId('session-project');
+    if (project.title) project.className = folderColor(project.title);
+    if (projectCard.matches(':popover-open')) renderProjects();
+  }, { signal });
+
+  function projectOptionsButton(name: string, path: string) {
+    const more = node('button', '', 'icon-button project-options');
+    more.append(templateIcon('settings-icon'));
+    more.title = `Project options: ${name}`;
+    more.setAttribute('aria-label', more.title);
+    const key = scopeKey(path);
+    more.onclick = () => {
+      const heading = byId('session-menu-title');
+      heading.textContent = name;
+      heading.title = path;
+      const actions = byId('session-actions');
+      const swatches = node('div', '', 'project-colors');
+      const selected = colors.get(key);
+      for (const [index, color] of palette.entries()) {
+        const swatch = node('button', '', `folder-${index}`);
+        swatch.title = color;
+        swatch.setAttribute('aria-label', color);
+        swatch.setAttribute('aria-pressed', String(index === selected));
+        swatch.onclick = () => { colors.set(key, index); save(); };
+        swatches.append(swatch);
+      }
+      const auto = node('button', 'Auto', 'secondary');
+      auto.setAttribute('aria-pressed', String(selected === undefined));
+      auto.onclick = () => { colors.delete(key); save(); };
+      swatches.append(auto);
+      const hide = node('button', 'Hide from projects', 'choice');
+      hide.onclick = () => { hiddenProjects.add(key); save(); };
+      actions.replaceChildren(node('small', 'Folder color', 'project-caption'), swatches, hide,
+        node('small', 'Keeps files and chats. Restore under Hidden projects.', 'project-caption'));
+      function save() {
+        sessionMenu.hidePopover();
+        updateFolders();
+      }
+      sessionAnchor = more;
+      sessionMenu.showPopover();
+      swatches.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus();
+    };
+    return more;
+  }
+
+  function pinButton(path: string) {
     const key = scopeKey(path);
     const pin = node('button', '', 'icon-button pin');
     pin.title = pins.has(key) ? 'Unpin project' : 'Pin project in Work in';
@@ -612,7 +674,7 @@ function mount(controls: PaneControls): ChatView {
     pin.append(templateIcon('pin-icon'));
     pin.onclick = () => {
       if (!pins.delete(key)) pins.add(key);
-      persistDrafts(); render();
+      updateFolders();
     };
     return pin;
   }
@@ -621,7 +683,7 @@ function mount(controls: PaneControls): ChatView {
     list.replaceChildren();
     if (!projectOptions) { list.append(node('p', projectError || 'Loading projects…', 'usage-caption')); return; }
     const query = projectFilter.value.trim().toLowerCase();
-    const projects = projectOptions.filter(p => `${p.label} ${p.detail}`.toLowerCase().includes(query));
+    const projects = projectOptions.filter(p => (query || !p.path || !hiddenProjects.has(scopeKey(p.path))) && `${p.label} ${p.detail}`.toLowerCase().includes(query));
     const section = (p: FreehandProjectChoice) => !p.path ? 0 : pins.has(scopeKey(p.path)) ? 1 : 2;
     let last = 0;
     for (const project of projects.sort((a, b) => section(a) - section(b))) {
@@ -637,14 +699,14 @@ function mount(controls: PaneControls): ChatView {
       label.append(node('small', detail.length > 36 ? detail.slice(0, 9) + '…' + detail.slice(-26) : detail));
       choice.title = project.detail;
       choice.setAttribute('aria-label', `${project.label} ${project.detail}`);
-      const icon = node('i', '', projectColor(project.path ?? ''));
+      const icon = node('i', '', folderColor(project.path ?? ''));
       icon.append(templateIcon(project.path ? 'folder-icon' : 'chat-icon'));
       choice.append(icon, label);
       if (project.current) choice.setAttribute('aria-current', 'true');
       if (project.path && state?.environment) choice.append(node('small', state.environment, 'env'));
       choice.onclick = () => { projectCard.hidePopover(); host.postMessage({ type: 'new', project: project.id }); };
       row.append(choice);
-      if (project.path) row.append(pinButton(project.path, renderProjects));
+      if (project.path) row.append(pinButton(project.path));
       list.append(row);
     }
     if (!projects.length) list.append(node('p', 'No matching projects.'));
@@ -828,7 +890,8 @@ function mount(controls: PaneControls): ChatView {
       sessions.append(empty);
       return;
     }
-    const recent = overview.groups.filter(group => !group.missing).flatMap(group => group.sessions.map(row => ({ row, group })))
+    const hidden = (group: FreehandOverview['groups'][number]) => Boolean(group.path && hiddenProjects.has(scopeKey(group.path)));
+    const recent = overview.groups.filter(group => !group.missing && !hidden(group)).flatMap(group => group.sessions.map(row => ({ row, group })))
       .reduce<{ row: FreehandSession; group: FreehandOverview['groups'][number] } | undefined>((latestRow, entry) =>
         !latestRow || (entry.row.activityAt ?? entry.row.updated ?? 0) > (latestRow.row.activityAt ?? latestRow.row.updated ?? 0)
           ? entry : latestRow, undefined);
@@ -836,7 +899,7 @@ function mount(controls: PaneControls): ChatView {
       const { row, group } = recent;
       const resume = node('button', '', 'resume');
       resume.title = [row.title, group.path].filter(Boolean).join(' · ');
-      const name = node('span', group.name, projectColor(group.path || group.name));
+      const name = node('span', group.name, folderColor(group.path || group.name));
       name.prepend(templateIcon('folder-icon'));
       const at = row.activityAt ?? row.updated;
       resume.append(templateIcon('wave'), name, node('strong', row.title || row.id),
@@ -844,10 +907,11 @@ function mount(controls: PaneControls): ChatView {
       resume.onclick = () => openListed(row.id, resume);
       sessions.append(node('h2', 'Pick up where you left off', 'section-title'), resume);
     }
-    const groups = [...overview.groups];
+    const all = [...overview.groups];
     for (const project of overview.projects ?? []) {
-      if (!groups.some(group => group.path === project.path)) groups.push({ ...project, sessions: [] });
+      if (!all.some(group => group.path === project.path)) all.push({ ...project, sessions: [] });
     }
+    const groups = all.filter(group => !hidden(group));
     const nameCounts = new Map<string, number>();
     const latest = new Map(groups.map(group => {
       nameCounts.set(group.name, (nameCounts.get(group.name) ?? 0) + 1);
@@ -878,7 +942,7 @@ function mount(controls: PaneControls): ChatView {
       heading.title = group.path ?? group.name;
       const disclosure = node('span', undefined, 'disclosure');
       disclosure.append(templateIcon('chevron-icon'));
-      const folder = node('i', '', projectColor(group.path || group.name));
+      const folder = node('i', '', folderColor(group.path || group.name));
       folder.append(templateIcon('folder-icon'));
       const duplicate = nameCounts.get(group.name)! > 1;
       heading.append(disclosure, folder, node('span', duplicate && group.path ? group.path : group.name),
@@ -893,8 +957,26 @@ function mount(controls: PaneControls): ChatView {
       });
       const wrapper = node('div', '', 'project-row');
       wrapper.append(section);
-      if (group.path) wrapper.append(pinButton(group.path, () => renderSessions(overview)));
+      if (group.path) wrapper.append(pinButton(group.path), projectOptionsButton(group.name, group.path));
       sessions.append(wrapper);
+    }
+    const removed = all.filter(hidden);
+    if (removed.length) {
+      const section = node('details', '', 'hidden-projects');
+      section.append(node('summary', `Hidden projects · ${removed.length}`));
+      for (const group of removed) {
+        const path = group.path!;
+        const row = node('div');
+        const label = node('span');
+        label.append(node('bdi', path));
+        label.title = path;
+        const restore = node('button', 'Restore', 'secondary');
+        restore.setAttribute('aria-label', `Restore ${path}`);
+        restore.onclick = () => { hiddenProjects.delete(scopeKey(path)); updateFolders(); };
+        row.append(label, restore);
+        section.append(row);
+      }
+      sessions.append(section);
     }
   }
 
@@ -1075,7 +1157,7 @@ function mount(controls: PaneControls): ChatView {
     project.hidden = !folder;
     byId('project-name').textContent = folder?.split('/').filter(Boolean).at(-1) ?? '';
     project.title = folder ?? '';
-    project.className = projectColor(folder ?? '');
+    project.className = folderColor(folder ?? '');
     byId('environment').textContent = next.environment || '';
     if (!session) return;
     if (switched) {
@@ -1429,12 +1511,12 @@ function mount(controls: PaneControls): ChatView {
         }
         user.append(heading, node('div', event.text ?? ''));
         const id = sessionId;
-        if (id) for (const picture of event.pictures ?? []) {
-          const preview = document.createElement('button');
-          preview.className = 'secondary attachment';
-          preview.textContent = 'View · ' + picture;
-          preview.onclick = () => host.postMessage({ type: 'preview', id, picture });
-          user.append(preview);
+        if (id && event.pictures?.length) {
+          const pictures = node('div', '', 'message-files');
+          for (const picture of event.pictures) {
+            pictures.append(fileChip(picture, () => host.postMessage({ type: 'preview', id, picture })));
+          }
+          user.append(pictures);
         }
         if (event.at && Number.isFinite(event.at)) user.dataset.time = messageTime.format(event.at * 1000);
         log.append(user);
@@ -1680,30 +1762,44 @@ function mount(controls: PaneControls): ChatView {
     dialog.showModal();
   }
 
+  // The label previews the image. Only the separate close target removes a draft file.
+  function fileChip(name: string, preview?: () => void) {
+    const chip = node('span', '', 'file-chip');
+    const label = document.createElement(preview ? 'button' : 'span');
+    label.className = 'file-label';
+    if (preview && label instanceof HTMLButtonElement) {
+      label.type = 'button';
+      label.title = `View ${name}`;
+      label.setAttribute('aria-label', label.title);
+      label.onclick = preview;
+    }
+    label.append(templateIcon(preview ? 'picture-icon' : 'note-icon'), node('span', name));
+    chip.append(label);
+    return chip;
+  }
+
   function renderAttachments() {
     const list = byId('attachments');
     list.replaceChildren();
     list.hidden = !images.length && !files.length;
     for (const item of [...images, ...files]) {
-      if ('data' in item) {
-        const preview = document.createElement('button');
-        preview.type = 'button';
-        preview.className = 'secondary';
-        preview.textContent = 'View';
-        preview.title = item.name;
-        preview.onclick = () => previewImage(item);
-        list.append(preview);
-      }
-      const chip = node('button', `${item.name} ×`, 'secondary attachment');
-      chip.setAttribute('type', 'button');
-      chip.setAttribute('aria-label', `Remove ${item.name}`);
-      chip.title = 'path' in item ? `Local file reference: ${item.path}` : 'text' in item ? 'Text contents' : 'Image';
-      chip.addEventListener('click', () => {
+      const chip = fileChip(item.name, 'data' in item ? () => previewImage(item) : undefined);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'file-remove';
+      remove.title = `Remove ${item.name}`;
+      remove.setAttribute('aria-label', remove.title);
+      remove.append(templateIcon('close-icon'));
+      if ('path' in item) chip.title = `Local file reference: ${item.path}`;
+      else if ('text' in item) chip.title = `Text contents: ${item.name}`;
+      remove.onclick = () => {
         images = images.filter(image => image !== item);
         files = files.filter(file => file !== item);
         renderAttachments();
         updateSend();
-      });
+        draft.focus({ preventScroll: true });
+      };
+      chip.append(remove);
       list.append(chip);
     }
   }

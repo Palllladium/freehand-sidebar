@@ -159,7 +159,9 @@ type FreehandRequest = { type: 'ready' | 'reconnect' | 'refresh' | 'manual' | 's
   | { type: 'configure'; session: string; key: 'model' | 'reasoning_effort'; value: string };
 
 interface ActivityRow extends FreehandSession {
-  model?: string; doing?: string; input: number; output: number; commands: number;
+  model?: string;
+  doing?: string | { kind: string; label?: string; text?: string } | null;
+  input: number; output: number; commands: number;
   status?: string; service?: string;
 }
 

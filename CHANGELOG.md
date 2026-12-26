@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.7
+
+- Preview images by name and remove individual draft attachments with ×.
+- Pick folder colors and hide or restore projects without deleting chats or files.
+- Redesign Settings and show live chat stages in Activity. Click outside Settings or image previews to close them.
+- Align the composer with replies and gently fade scrollable chat edges.
+
 ## 1.1.6
 
 - Opt in to a separate WSL installation of Freehand 0.1.6.

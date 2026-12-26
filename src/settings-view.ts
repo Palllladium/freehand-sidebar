@@ -1,4 +1,4 @@
-import { limits, projectColor, validLimit } from './choices';
+import { limits, validLimit } from './choices';
 
 type Tab = 'advanced' | 'health' | 'storage' | 'project' | 'tasks' | 'skills' | 'mcp' | 'connections';
 
@@ -9,7 +9,16 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', class
   return item;
 }
 
+function activityStatus(row: ActivityRow) {
+  if (!row.busy) return row.status;
+  const step = row.doing;
+  if (typeof step === 'string') return step || 'Running';
+  // Freehand can send a raw shell command in `text`; only show the stage and human label here.
+  return [step?.kind || 'Running', step?.label].filter(Boolean).join(' · ');
+}
+
 interface SettingsHost {
+  folderColor(path: string): string;
   postMessage(message: FreehandRequest): void;
   current(): FreehandViewState | undefined;
   copy(text: string, description: string): HTMLButtonElement;
@@ -51,6 +60,7 @@ export function setupSettings(host: SettingsHost, root: ShadowRoot, pane: number
     return value;
   }
   function open(tab = selected) {
+    if (selected !== tab) container.scrollTop = 0;
     selected = tab;
     if (!dialog.open) dialog.showModal();
     tabs.forEach(item => item.setAttribute('aria-pressed', String(item.dataset.tab === tab)));
@@ -100,15 +110,18 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
     } finally { clearTimeout(timer); body.inert = false; section.removeAttribute('aria-busy'); }
   }
 
+  function icon(name: string) {
+    return root.querySelector<HTMLTemplateElement>(`#${name}-icon`)!.content.cloneNode(true);
+  }
+
   function button(label: string, action: () => void | Promise<void>, style = 'secondary') {
     const item = element('button', label, style);
     if (style === 'setting-link') item.title = label;
-    const back = label === 'Back';
-    if (back || /^(Add|New) /.test(label)) {
-      const icon = root.querySelector<HTMLTemplateElement>(back ? '#back-icon' : '#plus-icon')!;
-      item.prepend(icon.content.cloneNode(true));
+    const back = style !== 'setting-link' && label === 'Back';
+    if (back || (style !== 'setting-link' && /^(Add|New) /.test(label))) {
+      item.prepend(icon(back ? 'back' : 'plus'));
     }
-    if (back || ['Cancel', 'Revert', 'Reset to Auto'].includes(label)) item.classList.add('quiet');
+    if (back || (style !== 'setting-link' && ['Cancel', 'Revert', 'Reset to Auto'].includes(label))) item.classList.add('quiet');
     item.type = 'button';
     item.onclick = () => void run(action);
     return item;
@@ -140,15 +153,20 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
 
   function entry(name: string, detail: string, ...buttons: HTMLButtonElement[]) {
     const item = element('div', '', 'settings-entry');
-    item.append(element('strong', name));
+    item.append(element('strong', name, 'entry-title'));
     if (detail) item.append(element('small', detail));
     if (buttons.length) item.append(actions(...buttons));
     body.append(item);
     return item;
   }
 
+  function badge(card: HTMLElement, text: string) {
+    card.querySelector('.entry-title')!.append(element('span', text, 'badge'));
+  }
+
   function pathLine(target: HTMLElement, value: string, description: string) {
-    const path = element('span', value, 'path-tail');
+    const path = element('span', '', 'path-tail');
+    path.append(element('bdi', value));
     path.title = value;
     target.className = 'server-target';
     target.replaceChildren(path, host.copy(value, description));
@@ -202,11 +220,13 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
     browse.onclick = () => file.click();
     if (!items.length) {
       const empty = element('div', '', 'skill-empty');
-      empty.append(root.querySelector<HTMLTemplateElement>('#note-icon')!.content.cloneNode(true),
+      empty.append(icon('note'),
         element('h3', 'No personal skills yet'), element('small', 'Create reusable instructions or import a SKILL.md file.'));
       body.append(empty);
     }
-    actions(button('New skill', () => editSkill(), 'primary'), browse, file).classList.remove('form-actions');
+    const toolbar = actions(browse, button('New skill', () => editSkill(), 'primary'), file);
+    toolbar.classList.remove('form-actions');
+    toolbar.classList.add('skill-actions');
     for (const skill of items) {
       entry(skill.name, skill.text.match(/^description:[ \t]*(.+)$/m)?.[1] || skill.path,
         button('Edit', () => editSkill(skill)), remove(skill.name, { action: 'removeSkill', name: skill.name }));
@@ -275,11 +295,14 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
     if (!items.length) body.append(element('p', 'No MCP servers configured.'));
     for (const server of items) {
       const name = server.name;
-      const card = entry(`${name} · ${server.kind === 'url' ? 'HTTP' : 'Command'}`, server.target, button('Check tools', async () => {
+      const card = entry(name, server.target, button('Check tools', async () => {
         const tools = await request<FreehandCommand[]>({ action: 'tools', name });
-        pageHeader(`${name} · ${tools.length} tools`, load);
+        pageHeader(`${name} · ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`, load);
         pagedList(tools.map(tool => [tool.name, tool.description]), 'Find a tool');
       }), button('Replace', () => editServer(server)), remove(name, { action: 'removeServer', name }));
+      const http = server.kind === 'url';
+      card.querySelector('.entry-title')!.prepend(icon(http ? 'plug' : 'terminal'));
+      badge(card, http ? 'HTTP' : 'Command');
       const target = card.querySelector('small');
       if (target) {
         pathLine(target, server.target, 'Copy server target');
@@ -399,18 +422,20 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
       if (!profile.active) buttons.push(button('Make default', () => save({ action: 'activate', id })),
         remove(profile.name, { action: 'removeConnection', id }));
       const card = entry(profile.name, [profile.provider, profile.model].filter(Boolean).join(' · '), ...buttons);
-      if (profile.active) card.querySelector('strong')?.append(element('span', 'Default', 'badge'));
+      if (profile.active) badge(card, 'Default');
     }
+    const providers = element('div');
     body.append(element('small', 'Changing the default affects new chats only.'),
-      link('Local server', 'OpenAI-compatible · Basalt, Ollama, LM Studio…', 'terminal', localServer),
+      element('h3', 'Add a provider', 'section-break'), providers);
+    providers.append(link('Local server', 'Basalt, Ollama, LM Studio…', 'terminal', localServer),
       link('Presets', 'Compatible services from Freehand', 'model', presets),
       link('Accounts', 'ChatGPT and GitHub Copilot', 'chat', accounts));
-    function link(name: string, detail: string, icon: string, action: () => void | Promise<void>) {
+    function link(name: string, detail: string, symbol: string, action: () => void | Promise<void>) {
       const control = button(name, action, 'setting-link');
       control.setAttribute('aria-label', name);
-      const caption = element('span', name);
-      caption.append(element('small', detail));
-      control.replaceChildren(root.querySelector<HTMLTemplateElement>(`#${icon}-icon`)!.content.cloneNode(true), caption);
+      const caption = element('span');
+      caption.append(element('strong', name), element('small', detail));
+      control.replaceChildren(icon(symbol), caption);
       return control;
     }
   }
@@ -428,31 +453,52 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
       stat.title = Number.isFinite(total) ? total.toLocaleString() : 'Not reported';
       metrics.append(stat);
     }
-    body.append(metrics, element('small', 'Estimated tokens · not plan limits'));
+    const list = element('div');
+    body.append(metrics, element('small', 'Estimated tokens · not plan limits'), list);
     for (const row of rows) {
       const link = button(row.title || row.id, () => { dialog.close(); host.postMessage({ type: 'task', id: row.id }); }, 'setting-link');
-      link.append(element('small', [row.busy ? row.doing || 'Running' : row.status, row.model,
+      link.classList.toggle('task-running', !!row.busy);
+      const caption = element('span');
+      caption.append(element('strong', link.title), element('small', [activityStatus(row), row.model,
         Number.isFinite(row.input) && `↓ ${fmt.format(row.input)}`, Number.isFinite(row.output) && `↑ ${fmt.format(row.output)}`,
         Number.isFinite(row.commands) && `${row.commands} commands`].filter(Boolean).join(' · ')));
-      body.append(link);
+      link.replaceChildren(caption);
+      list.append(link);
     }
   }
 
   async function serverInfo() {
     const info = await request<HealthInfo>({ action: 'health' });
-    entry(`Freehand ${info.version} · PID ${info.pid}`, info.home, button('Refresh', load));
+    actions(element('h3', `Freehand ${info.version}`), button('Refresh', load));
     const metrics = element('div', '', 'metrics');
     metrics.append(element('strong', `${info.terminals} terminals`), element('strong', `${(info.disk_free / 2 ** 30).toFixed(1)} GiB free`));
-    body.append(element('small', `${info.busy ? 'Busy' : 'Idle'} · checked ${new Date().toLocaleTimeString()}`), metrics);
+    const server = entry(`PID ${info.pid}`, info.home);
+    server.querySelector('.entry-title')!.prepend(icon('server'));
+    badge(server, info.busy ? 'Busy' : 'Idle');
+    if (info.home) pathLine(server.querySelector('small')!, info.home, 'Copy Freehand home');
+    body.append(metrics);
     entry(info.config_ok ? 'Configuration OK' : 'Check config.json', info.git ? 'Git available' : 'Git missing');
+    body.append(element('small', `Checked ${new Date().toLocaleTimeString()}`));
   }
 
   async function storage() {
     const trash = await request<{ id: string; title: string; cwd: string }[]>({ action: 'trash' });
-    entry(`Trash · ${trash.length}`, trash.length ? 'Freehand manages retention.' : 'No deleted chats.');
-    for (const row of trash) entry(row.title || row.id, row.cwd,
-      button('Restore', () => save({ action: 'restore', id: row.id })));
-    body.append(element('h3', 'Standalone workspaces'), element('small', 'Separate folders for standalone chats. Listing does not delete files.'));
+    body.append(element('h3', `Trash · ${trash.length}`),
+      element('small', trash.length ? 'Freehand manages retention.' : 'No deleted chats.'));
+    const list = element('div');
+    if (trash.length) body.append(list);
+    for (const row of trash) {
+      const item = element('div', '', 'trash-row');
+      const caption = element('div');
+      const title = element('strong', row.title || row.id);
+      title.title = row.title || row.id;
+      const path = element('small', row.cwd);
+      path.title = row.cwd;
+      caption.append(title, path);
+      item.append(caption, button('Restore', () => save({ action: 'restore', id: row.id })));
+      list.append(item);
+    }
+    body.append(element('h3', 'Standalone workspaces', 'section-break'), element('small', 'Separate folders for standalone chats. Listing does not delete files.'));
     actions(button('List workspaces', async () => {
       const folders = await request<WorkspaceInfo[]>({ action: 'workspaces' });
       pageHeader('Standalone workspaces', load);
@@ -518,24 +564,32 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
     const session = current?.conversation?.state;
     if (!session) { body.append(element('p', 'Open a chat to inspect its project.')); return; }
     const { id, cwd } = session;
-    const card = entry([cwd.split('/').filter(Boolean).at(-1) || cwd, current?.environment].filter(Boolean).join(' · '), cwd);
-    const folder = element('span', '', projectColor(session.project || cwd));
-    folder.append(root.querySelector<HTMLTemplateElement>('#folder-icon')!.content.cloneNode(true));
+    const card = entry(cwd.split('/').filter(Boolean).at(-1) || cwd, cwd);
+    if (current?.environment) badge(card, current.environment);
+    const folder = element('span', '', host.folderColor(session.project || cwd));
+    folder.append(icon('folder'));
     card.querySelector('strong')!.prepend(folder);
     pathLine(card.querySelector('small')!, cwd, 'Copy project path');
-    const repo = element('div', '', 'settings-actions');
+    const repo = element('div', '', 'project-git');
     card.append(repo);
     async function summary(force = false) {
-      repo.replaceChildren(element('small', 'Reading Git status…'));
+      const line = element('div', '', 'git-summary');
+      line.append(element('small', 'Reading Git status…'));
+      repo.replaceChildren(line);
       try {
         const data = await git(id, force);
         host.showBranch(id, data.repo ? data.branch || 'Detached HEAD' : '');
-        repo.replaceChildren(element('span', data.repo ? `${data.branch || 'Detached HEAD'} · ${data.changes ?? '—'} changes` : 'No Git repository detected'));
+        const branch = element('span', data.repo ? `${data.branch || 'Detached HEAD'} · ${data.changes ?? '—'} changes` : 'No Git repository detected');
+        line.replaceChildren(icon('branch'), branch);
         if (data.repo) repo.append(button('New worktree chat', () => {
           dialog.close(); host.postMessage({ type: 'worktree', id });
         }, 'primary'));
-      } catch { repo.replaceChildren(element('span', 'Git status unavailable')); }
-      repo.append(button('Refresh Git', () => { void summary(true); }));
+      } catch { line.replaceChildren(element('span', 'Git status unavailable')); }
+      const refresh = button('', () => { void summary(true); }, 'icon-button');
+      refresh.title = 'Refresh Git';
+      refresh.setAttribute('aria-label', refresh.title);
+      refresh.append(icon('refresh'));
+      line.append(refresh);
     }
     void summary();
     const info = await request<ProjectInfo>({ action: 'project' });

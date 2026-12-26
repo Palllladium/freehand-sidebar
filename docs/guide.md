@@ -15,6 +15,12 @@ Choose **Open chat below** in the header to open an existing or new conversation
 
 When auto-connecting to the same WSL workspace, VS Code restores the open chats and pane sizes. Independent conversations can still edit the same files: use separate worktrees for conflicting edits.
 
+## Projects and attachments
+
+In Sessions, use **Project options** (sliders next to the pin) beside a folder to choose a color or return to **Auto** (based on its path). **Hide from projects** removes it from the list and recent suggestions, not from disk. Find its chats by searching or use **Hidden projects → Restore**. Pins and color choices survive hiding.
+
+Click an image name to preview it. In a draft, **×** removes only that attachment.
+
 ## Models
 
 The picker lists the current chat’s models and saved models from other connections. Freehand 0.1.3 may also save a model or effort change as a default. Choosing **↗ New chat** requires confirmation: this makes the other connection the default and starts a blank chat without forwarding history or the draft. The default may change even if chat creation fails. No generation starts from the picker.

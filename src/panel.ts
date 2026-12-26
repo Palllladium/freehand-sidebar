@@ -13,6 +13,7 @@ const icons = {
   pulse: 'M1 8h3l2-6 4 12 2-6h3',
   trash: 'M2 4h12M6 2h4M4 5l1 9h6l1-9M7 7v4m2-4v4',
   server: 'M2 2h12v5H2zM2 9h12v5H2zM5 4v1m0 6v1',
+  branch: 'M4 2v9m1.5 1.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0ZM13.5 4a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0ZM12 5.5C12 10 4 7 4 11',
   pin: 'M6 2h7l-2 3v3l2 2H4l2-2V5L4 2zM8 10v5',
   success: 'M8 1.8a6.2 6.2 0 1 0 0 12.4 6.2 6.2 0 1 0 0-12.4ZM5 8l2 2 4-4',
   failure: 'M8 1.8a6.2 6.2 0 1 0 0 12.4 6.2 6.2 0 1 0 0-12.4ZM6 6l4 4m0-4-4 4',
@@ -34,6 +35,7 @@ const icons = {
   stop: 'M4.5 4.5h7v7h-7Z',
   down: 'M8 3v9m-3.5-3.5L8 12l3.5-3.5',
   changes: 'M4 3h7l2 2v8H4zM6 7h5m-5 3h5',
+  picture: 'M2 2.5h12v11H2zM2 11l3.5-3.5 3 3L11 8l3 3M10.5 5.5a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
   attach: 'M5.5 8.5l4-4a2 2 0 0 1 3 3l-5 5a3 3 0 0 1-4-4l5-5',
   chevron: 'M5 6l3 3 3-3',
   rewind: 'M4 3v4h4m-4 0a5 5 0 1 1 1 5',
@@ -115,11 +117,11 @@ export function render(script: Uri, cspSource: string): string {
     <div id="breakdown" aria-live="polite"></div>
     <p id="context-model"></p>
   </div>
-  <dialog id="image-preview" aria-label="Image preview">
+  <dialog closedby="any" id="image-preview" aria-label="Image preview">
     <form method="dialog"><button class="icon-button" aria-label="Close preview">${icon('close')}</button></form>
     <img alt="">
   </dialog>
-  <dialog id="preferences" aria-labelledby="preferences-title">
+  <dialog closedby="any" id="preferences" aria-labelledby="preferences-title">
     <div class="popover-title">${icon('settings')}<h2 id="preferences-title">Freehand settings</h2>
       <button type="button" class="icon-button" id="settings-close" aria-label="Close settings">${icon('close')}</button>
     </div>
@@ -164,7 +166,7 @@ export function render(script: Uri, cspSource: string): string {
   </div>
   <div id="session-menu" popover="auto" role="dialog" aria-labelledby="session-menu-title">
     <div class="popover-title"><h2 id="session-menu-title">Session actions</h2>
-      <button type="button" class="icon-button" aria-label="Close session actions" popovertarget="session-menu" popovertargetaction="hide">${icon('close')}</button>
+      <button type="button" class="icon-button" aria-label="Close actions" popovertarget="session-menu" popovertargetaction="hide">${icon('close')}</button>
     </div>
     <div id="session-actions"></div>
   </div>
@@ -176,29 +178,31 @@ export function render(script: Uri, cspSource: string): string {
     </div>
     <div id="usage-data" aria-live="polite"></div>
   </div>
-  <main>
-    <section id="connection" class="empty">
-      <div class="empty-icon">${icon('chat')}</div>
-      <h2>Freehand</h2>
-      <p id="connection-status" role="status">Starting Freehand in WSL…</p>
-      <div class="connection-actions">
-        <button id="reconnect" type="button" class="primary" hidden>Retry</button>
-        <button id="manual" type="button" class="secondary" hidden>Connect by URL</button>
-      </div>
-    </section>
-    <section id="session-index" aria-label="Recent sessions" hidden>
-      <div class="session-controls">
-        <label id="filter-box" class="filter">${icon('search')}
-          <input id="filter" type="search" aria-label="Search sessions" placeholder="Search sessions or projects" autocomplete="off" maxlength="250">
-        </label>
-        <button id="archive" type="button" class="secondary" aria-pressed="false">Archive</button>
-      </div>
-      <div id="sessions"></div>
-    </section>
-    <section id="chat" hidden aria-label="Conversation">
-      <div id="log"></div>
-    </section>
-  </main>
+  <div class="chat-viewport">
+    <main>
+      <section id="connection" class="empty">
+        <div class="empty-icon">${icon('chat')}</div>
+        <h2>Freehand</h2>
+        <p id="connection-status" role="status">Starting Freehand in WSL…</p>
+        <div class="connection-actions">
+          <button id="reconnect" type="button" class="primary" hidden>Retry</button>
+          <button id="manual" type="button" class="secondary" hidden>Connect by URL</button>
+        </div>
+      </section>
+      <section id="session-index" aria-label="Recent sessions" hidden>
+        <div class="session-controls">
+          <label id="filter-box" class="filter">${icon('search')}
+            <input id="filter" type="search" aria-label="Search sessions" placeholder="Search sessions or projects" autocomplete="off" maxlength="250">
+          </label>
+          <button id="archive" type="button" class="secondary" aria-pressed="false">Archive</button>
+        </div>
+        <div id="sessions"></div>
+      </section>
+      <section id="chat" hidden aria-label="Conversation">
+        <div id="log"></div>
+      </section>
+    </main>
+  </div>
   <div class="bottom">
     <button id="latest" type="button" class="secondary" hidden>${icon('down')}<span>Latest</span></button>
     <div id="feedback" hidden>
@@ -230,9 +234,14 @@ export function render(script: Uri, cspSource: string): string {
   <template id="wave"><svg viewBox="0 0 400 100" aria-hidden="true" preserveAspectRatio="none" class="wave">
     ${Array.from({ length: 19 }, (_, i) => `<path d="M0 ${113+i} C155 ${24+i*6},180 ${122-i*3},252 ${62+i*2} S333 ${77-i*4},400 ${5+i*4}"/>`).join('')}
   </svg></template>
+  <template id="picture-icon">${icon('picture')}</template>
+  <template id="close-icon">${icon('close')}</template>
   <template id="copy-icon">${icon('copy')}</template>
   <template id="plus-icon">${icon('plus')}</template>
   <template id="back-icon">${icon('back')}</template>
+  <template id="settings-icon">${icon('settings')}</template>
+  <template id="refresh-icon">${icon('refresh')}</template>
+  <template id="branch-icon">${icon('branch')}</template>
   <template id="pin-icon">${icon('pin')}</template>
   <template id="brand-icon">${icon('brand')}</template>
   <template id="chat-icon">${icon('chat')}</template>
@@ -243,6 +252,8 @@ export function render(script: Uri, cspSource: string): string {
   <template id="chevron-icon">${icon('chevron')}</template>
   <template id="success-icon">${icon('success')}</template>
   <template id="failure-icon">${icon('failure')}</template>
+  <template id="server-icon">${icon('server')}</template>
+  <template id="plug-icon">${icon('plug')}</template>
   <template id="terminal-icon">${icon('terminal')}</template>
   <template id="search-icon">${icon('search')}</template>
   <template id="edit-icon">${icon('edit')}</template>
