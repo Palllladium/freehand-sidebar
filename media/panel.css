@@ -110,6 +110,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, summary:focu
 }
 .topbar-title { flex: 1; min-width: 0; }
 #opening-chat { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 13px; display: block; }
+#brand:not([hidden]) + .topbar-title #opening-chat { margin-inline-start: 8px; }
 #opening-chat:not([hidden]) ~ #session-title { display: none; }
 #opening-chat::before, .opening-pane #connection-status::before {
   content: ''; display: inline-block; width: 10px; height: 10px; vertical-align: middle; margin-right: 7px;
@@ -387,6 +388,11 @@ textarea:focus-visible { outline: none; }
 .popover-title { display: flex; align-items: center; gap: 3px; }
 .popover-title h2 { flex: 1; margin: 0; font-size: 17px; font-weight: 650; }
 .popover-title .icon-button { width: 24px; min-height: 24px; }
+#session-menu .popover-title { padding-inline-start: 8px; padding-bottom: 5px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+#session-menu #session-menu-title {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: 13px; font-weight: 500; color: var(--muted);
+}
 .usage-caption, .usage-resets, #usage-data > p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
 .usage-window { margin-top: 10px; }
 .usage-window + .usage-window { margin-top: 12px; }

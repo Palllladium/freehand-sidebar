@@ -1,10 +1,11 @@
 # Changelog
 
-## 1.1.5
+## 1.1.6
 
 - Opt in to a separate WSL installation of Freehand 0.1.6.
 - Check version-specific advisories and get notified when a busy server delays an update.
-- Show a warning when Freehand skips a file checkpoint.
+- Warn when Freehand skips a file checkpoint.
+- Keep long chat names on one line in the actions menu and give the loading indicator more space.
 
 ## 1.1.4
 

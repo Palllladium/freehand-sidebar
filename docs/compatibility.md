@@ -7,7 +7,7 @@
 | Sidebar | Freehand | Scope |
 | --- | --- | --- |
 | 1.1.4 | 0.1.3, 0.1.6 | Local API smoke tests passed. |
-| 1.1.5 | 0.1.6 | Managed runtime pin. |
+| 1.1.6 | 0.1.6 | Managed runtime pin. |
 
 ## What the monitor checks
 
@@ -15,7 +15,7 @@ Daily and on release, GitHub Actions downloads the latest public Windows VSIX, e
 
 Two failed smoke attempts on a scheduled or release run trigger a public triage issue for that version pair. Installation and infrastructure failures stay in Actions. A failing run is **not** a confirmed incompatibility. Subscribe to the relevant issue for progress. Maintainers review reports before publishing version-specific alerts.
 
-## Updates and alerts (from Sidebar 1.1.5)
+## Updates and alerts (from Sidebar 1.1.6)
 
 - **Default:** keep your existing CLI, launcher and WSL settings. Update the CLI separately after checking known issues. No automatic download of a bulletin or runtime.
 - **Check once:** run **Freehand: Check Freehand Compatibility** in VS Code. For automatic daily checks, enable `freehandSidebar.compatibilityAlerts`. It fetches a small public bulletin from GitHub and filters by the connected server and installed Sidebar versions locally. No alert does not guarantee compatibility. If offline or unable to connect, use the links above.
@@ -28,4 +28,4 @@ Keep the default (unmanaged) mode unless your trusted launcher explicitly accept
 
 ## Maintaining the bulletin
 
-Verify a failure locally before updating [advisories.json](advisories.json). Use one entry per affected pair, for example `{"sidebar":"1.1.5","freehand":"0.1.6","issue":123,"phase":"investigating"}`. This is a format example, not a live incident. Link a real public Sidebar issue with reproduction steps, workarounds and status updates. Change to `fixing` only once work starts, and to `fixed` when a fix is available. After a successful retest, update the issue and release notes before closing. A passing run never auto-promotes the runtime pin.
+Verify a failure locally before updating [advisories.json](advisories.json). Use one entry per affected pair, for example `{"sidebar":"1.1.6","freehand":"0.1.6","issue":123,"phase":"investigating"}`. This is a format example, not a live incident. Link a real public Sidebar issue with reproduction steps, workarounds and status updates. Change to `fixing` only once work starts, and to `fixed` when a fix is available. After a successful retest, update the issue and release notes before closing. A passing run never auto-promotes the runtime pin.

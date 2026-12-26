@@ -14,14 +14,23 @@ async function main() {
       });
     });
     await page.goto('https://panel.test/');
-    const loading = await page.evaluate(() => {
+    const loading = await page.evaluate(async () => {
       const root = globalThis.document.querySelector('.chat-pane').shadowRoot;
-      const row = {id:'big',title:'Large chat',updated:1700000000};
+      const row = {id:'big',title:'Long chat with details '.repeat(8).trim(),updated:1700000000};
       const emit = data => globalThis.dispatchEvent(new globalThis.MessageEvent('message',{data}));
       emit({type:'state',state:{revision:0,connected:true,working:true,overview:{groups:[{name:'Demo',sessions:[row]}]}}});
       const resume = root.querySelector('.resume');
+      const group = root.querySelector('.session-group');
+      await new Promise(resolve => { group.addEventListener('toggle', resolve, {once:true}); group.open = true; });
+      root.querySelector('.session-more').click();
+      const heading = root.querySelector('#session-menu-title');
+      const action = root.querySelector('#session-actions button');
+      const aligned = heading.getBoundingClientRect().left === action.getBoundingClientRect().left + parseFloat(globalThis.getComputedStyle(action).paddingLeft);
+      const clipped = heading.scrollWidth > heading.clientWidth && heading.title === row.title.trim() && globalThis.getComputedStyle(heading).textOverflow === 'ellipsis';
+      root.querySelector('#session-menu').hidePopover();
       const indicator = root.querySelector('#opening-chat');
       resume.click(); resume.click();
+      const spaced = indicator.getBoundingClientRect().left - root.querySelector('#brand').getBoundingClientRect().right >= 12;
       const queued = indicator.offsetHeight > 0 && resume.ariaBusy === 'true' && !globalThis.opens.length;
       emit({type:'patch',patch:{working:false}});
       emit({type:'patch',patch:{working:true}});
@@ -29,9 +38,9 @@ async function main() {
       emit({type:'patch',patch:{working:false,statusKind:'warning',status:'Unavailable'}});
       const cleared = indicator.hidden && !resume.ariaBusy;
       resume.click();
-      return {queued,pending,cleared, retry:!indicator.hidden, opens:globalThis.opens};
+      return {aligned,clipped,spaced,queued,pending,cleared, retry:!indicator.hidden, opens:globalThis.opens};
     });
-    assert.deepEqual(loading,{queued:true,pending:true,cleared:true,retry:true,opens:['big','big']});
+    assert.deepEqual(loading,{aligned:true,clipped:true,spaced:true,queued:true,pending:true,cleared:true,retry:true,opens:['big','big']});
     const result = await page.evaluate(async () => {
       const history = Array.from({length:220}, (_,n) => [
         {type:'user',text:'Question '+n,n},

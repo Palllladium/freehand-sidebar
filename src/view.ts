@@ -738,7 +738,9 @@ function mount(controls: PaneControls): ChatView {
     more.textContent = '···';
     more.setAttribute('aria-label', `Actions for ${title}`);
     more.addEventListener('click', () => {
-      byId('session-menu-title').textContent = title;
+      const heading = byId('session-menu-title');
+      heading.textContent = title;
+      heading.title = title;
       const actions = byId('session-actions');
       actions.replaceChildren();
       if (canSplit) {
