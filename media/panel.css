@@ -471,6 +471,7 @@ progress::-webkit-progress-value { background: var(--vscode-progressBar-backgrou
 #preferences[open] { display: flex; flex-direction: column; gap: var(--gap); }
 #preferences::backdrop { background: #0005; }
 #preferences-title { font-size: 16px; font-weight: 600; }
+#preferences-title span { margin-left: 2px; color: var(--muted); font-size: 11px; font-weight: 400; white-space: nowrap; }
 #preferences .popover-title { gap: 6px; }
 #preferences nav {
   flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
@@ -554,6 +555,8 @@ progress::-webkit-progress-value { background: var(--vscode-progressBar-backgrou
 .skill-empty small { margin-top: 6px; text-wrap: balance; }
 .skill-empty + .skill-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 116px)); justify-content: center; }
 #settings-body .skill-empty + .skill-actions button { margin: 0; min-height: 32px; padding-inline: 5px; }
+/* Match the inside of the Import outline without shrinking the hit target. */
+#settings-body .skill-empty + .skill-actions .primary { background-clip: padding-box; }
 #settings-body .skill-empty + .skill-actions .secondary { border-color: var(--line); }
 #settings-body .skill-empty + .skill-actions .secondary:hover { background: var(--raised); }
 .catalog-state small { flex: 1; min-width: 70px; }

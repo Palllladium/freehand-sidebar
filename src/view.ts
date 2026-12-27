@@ -244,6 +244,7 @@ function mount(controls: PaneControls): ChatView {
   // Limit parallel image traffic, even on a long restored chat. Discard replies for
   // replaced nodes (e.g. a partial streaming message) and for other sessions.
   let imageSeq = 0;
+  let imageSession: string | undefined;
   const imageQueue = new Set<HTMLElement>();
   const imageJobs = new Map<number, HTMLElement>();
   const visibleImages = new IntersectionObserver(entries => {
@@ -291,6 +292,28 @@ function mount(controls: PaneControls): ChatView {
     button.append(image);
     item.replaceChildren(button);
   }
+  // Keep the entire path to each inline image connected during a stream. Even
+  // removing and reinserting the same img can drop focus and restart decoding.
+  // Other branches get freshly rendered Markdown, including their handlers.
+  function patchImageBranches(current: Element, next: Element) {
+    let before = current.firstChild;
+    for (const child of [...next.childNodes]) {
+      const old = before;
+      before = old?.nextSibling ?? null;
+      if (old instanceof Element && child instanceof Element &&
+          (child.matches('.inline-image') || child.querySelector('.inline-image')) &&
+          old.cloneNode(false).isEqualNode(child.cloneNode(false))) {
+        if (!child.matches('.inline-image')) patchImageBranches(old, child);
+      } else if (old) old.replaceWith(child);
+      else current.append(child);
+    }
+    while (before) {
+      const extra = before;
+      before = before.nextSibling;
+      extra.remove();
+    }
+  }
+
   function renderMarkdown(target: HTMLElement, text: string) {
     const selection = document.getSelection();
     if (selecting || (readingSelection() && selection?.containsNode(target, true))) {
@@ -300,27 +323,18 @@ function mount(controls: PaneControls): ChatView {
     }
     const previous = [...target.querySelectorAll('.foldable,.code-block')];
     deferredMarkdown.delete(target);
-    const pictures = new Map<string, HTMLElement>();
-    for (const item of target.querySelectorAll<HTMLElement>('.inline-image')) {
-      visibleImages.unobserve(item);
-      imageQueue.delete(item);
-      if (item.querySelector('img')) pictures.set(item.dataset.file!, item);
-    }
-    target.innerHTML = markdown.render(text);
-    for (const item of target.querySelectorAll<HTMLElement>('.inline-image')) {
-      const old = pictures.get(item.dataset.file!);
-      if (old) { item.replaceWith(old); pictures.delete(item.dataset.file!); }
-      else visibleImages.observe(item);
-    }
-    for (const list of target.querySelectorAll<HTMLElement>(':scope > ul, :scope > ol, .table-wrap')) {
+    const pictures = target.querySelectorAll<HTMLElement>('.inline-image');
+    const body = pictures.length ? document.createElement('div') : target;
+    body.innerHTML = markdown.render(text);
+    for (const list of body.querySelectorAll<HTMLElement>(':scope > ul, :scope > ol, .table-wrap')) {
       const count = list.matches('.table-wrap') ? list.querySelector('tbody')?.childElementCount : list.childElementCount;
       if (!count || count < 8 || list.previousElementSibling?.classList.contains('alert') || list.querySelector('.alert')) continue;
       list.classList.add('foldable', 'folded');
       const more = node('button', `Show ${count - 5} more`, 'secondary expand-items');
-      more.onclick = () => list.classList.remove('folded');
+      more.onclick = () => more.previousElementSibling?.classList.remove('folded');
       list.after(more);
     }
-    for (const block of target.querySelectorAll('.katex-block')) {
+    for (const block of body.querySelectorAll('.katex-block')) {
       const source = block.querySelector('annotation')?.textContent;
       if (!source) continue;
       const wrap = node('span', undefined, 'formula');
@@ -329,7 +343,7 @@ function mount(controls: PaneControls): ChatView {
       block.replaceWith(wrap);
       wrap.append(block, copy);
     }
-    for (const pre of target.querySelectorAll('pre')) {
+    for (const pre of body.querySelectorAll('pre')) {
       const code = pre.querySelector('code');
       if (!code) continue;
       const label = [...code.classList].find(name => name.startsWith('language-'))?.slice(9) || 'Code';
@@ -343,13 +357,12 @@ function mount(controls: PaneControls): ChatView {
       pre.replaceWith(block);
       block.append(bar, pre);
     }
-    target.querySelectorAll('.foldable,.code-block').forEach((item, index) => {
+    body.querySelectorAll('.foldable,.code-block').forEach((item, index) => {
       const prev = previous[index];
       if (prev?.matches('.foldable:not(.folded)')) item.classList.remove('folded');
       if (prev?.matches('.wrapped')) item.querySelector('button')?.click();
     });
-    outline.changed();
-    for (const element of target.querySelectorAll('a[href], :not(pre) > code')) {
+    for (const element of body.querySelectorAll('a[href], :not(pre) > code')) {
       const href = element.getAttribute('href');
       const reference = href ?? element.textContent ?? '';
       const file = sourceReference(reference, href !== null);
@@ -365,6 +378,16 @@ function mount(controls: PaneControls): ChatView {
       button.addEventListener('click', () => host.postMessage({ type: 'openSource', reference }));
       element.replaceWith(button);
     }
+    const fresh = body.querySelectorAll<HTMLElement>('.inline-image');
+    if (body !== target) {
+      patchImageBranches(target, body);
+      for (const item of pictures) if (!target.contains(item)) {
+        visibleImages.unobserve(item);
+        imageQueue.delete(item);
+      }
+    }
+    for (const item of fresh) if (target.contains(item)) visibleImages.observe(item);
+    outline.changed();
   }
 
   for (const [id, type] of [
@@ -1050,7 +1073,10 @@ function mount(controls: PaneControls): ChatView {
       if (following) chatPositions.delete(sessionId);
       else chatPositions.set(sessionId, beforePause ?? readingPosition(main, log));
     } else if (!showingSnapshot && previous?.connected && !sessionId && next.conversation && !searching) indexPosition = main.scrollTop;
-    if (!next.connected || previous?.scope !== next.scope) rendered = undefined;
+    if (!next.connected || previous?.scope !== next.scope) {
+      rendered = undefined;
+      imageSession = undefined;
+    }
     if (showingSnapshot && (next.conversation || !next.working || !next.connected)) {
       showingSnapshot = false;
       log.inert = false;
@@ -1116,6 +1142,7 @@ function mount(controls: PaneControls): ChatView {
     byId('brand').hidden = Boolean(session);
     shell.classList.toggle('in-chat', !!session);
     if (switched) {
+      imageSession = undefined;
       selecting = heldSelection = false;
       pendingHistory = false;
       pendingEvents = [];
@@ -1217,7 +1244,13 @@ function mount(controls: PaneControls): ChatView {
       revision = next.revision;
       rendered = !session.busy && !session.elsewhere ? conversation : undefined;
       if (!reuse) {
-        visibleImages.disconnect(); imageQueue.clear(); imageJobs.clear();
+        // The idle snapshot rebuilds the transcript. Carry over matching slots
+        // only within this pane, session and working directory, including reads
+        // that are still in flight. Failed reads get another chance on refresh.
+        const owner = JSON.stringify([session.id, session.cwd]);
+        const pictures = imageSession === owner ? log.querySelectorAll<HTMLElement>('.inline-image') : [];
+        imageSession = owner;
+        visibleImages.disconnect(); imageQueue.clear();
         clearStreamPaint();
         const expanded = new Set<number>();
         if (!switched) {
@@ -1239,6 +1272,17 @@ function mount(controls: PaneControls): ChatView {
         const reasoning = new Set<LiveBlock>();
         for (const event of history) renderEvent(event, false, reasoning);
         for (const block of reasoning) renderMarkdown(block.node, block.text);
+        if (pictures.length) {
+          const loading = new Set(imageJobs.values());
+          log.querySelectorAll<HTMLElement>('.inline-image').forEach((item, index) => {
+            const old = pictures[index];
+            if (!old || old.dataset.file !== item.dataset.file || old.dataset.label !== item.dataset.label) return;
+            if (!loading.has(old) && !old.querySelector('img')) return;
+            visibleImages.unobserve(item);
+            item.replaceWith(old);
+          });
+        }
+        for (const [seq, item] of imageJobs) if (!log.contains(item)) imageJobs.delete(seq);
         log.querySelectorAll('details').forEach((item, index) => { item.open = expanded.has(index); });
         if (!log.childElementCount && !session.busy) {
           const empty = node('div', undefined, 'empty');

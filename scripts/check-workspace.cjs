@@ -65,7 +65,7 @@ async function main() {
     page.on('pageerror', e => { errors.push(e.message); console.error(e.stack); });
     await interceptPanel(page);
     function start() {
-      activate({workspaceState:{get:(k,d) => store.get(k) ?? d, update:(k,v) => store.set(k,globalThis.structuredClone(v))}, subscriptions:[]});
+      activate({extension:{packageJSON:require('../package.json')}, workspaceState:{get:(k,d) => store.get(k) ?? d, update:(k,v) => store.set(k,globalThis.structuredClone(v))}, subscriptions:[]});
       provider.resolveWebviewView({visible:true, onDidDispose: cb => { dispose = cb; }, webview:{
         asWebviewUri: () => '', onDidReceiveMessage: fn => { receive = fn; return {dispose(){}}; },
         postMessage: message => {

@@ -46,7 +46,7 @@ function icon(name: keyof typeof icons) {
   return `<svg class="icon" width="16" height="16" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
 }
 
-export function render(script: Uri, cspSource: string): string {
+export function render(script: Uri, cspSource: string, sidebarVersion: string): string {
   const nonce = randomBytes(18).toString('base64');
   return `<!doctype html>
 <html lang="en">
@@ -122,7 +122,7 @@ export function render(script: Uri, cspSource: string): string {
     <img alt="">
   </dialog>
   <dialog closedby="any" id="preferences" aria-labelledby="preferences-title">
-    <div class="popover-title">${icon('settings')}<h2 id="preferences-title">Freehand settings</h2>
+    <div class="popover-title">${icon('settings')}<h2 id="preferences-title">Freehand settings <span title="Freehand Sidebar extension version">v${sidebarVersion}</span></h2>
       <button type="button" class="icon-button" id="settings-close" aria-label="Close settings">${icon('close')}</button>
     </div>
     <nav aria-label="Settings">

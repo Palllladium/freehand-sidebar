@@ -28,7 +28,7 @@ markdown.renderer.rules.image = (tokens, index) => {
   const src = String(token.attrGet('src') ?? '');
   const alt = markdown.utils.escapeHtml(token.content || 'Image');
   if (!localImagePath(src)) return alt;
-  return `<span class="inline-image" data-file="${markdown.utils.escapeHtml(src)}">${alt}</span>`;
+  return `<span class="inline-image" data-file="${markdown.utils.escapeHtml(src)}" data-label="${alt}">${alt}</span>`;
 };
 // Never turn model-authored command or editor URIs into navigable links.
 const allowedLink = markdown.validateLink;

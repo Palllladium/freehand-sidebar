@@ -41,6 +41,7 @@ async function main() {
     await $('#settings').click();
     const bounds = await $('#preferences').boundingBox();
     assert.equal(bounds.width,432);
+    assert.equal(await $('#preferences-title span').textContent(), 'v' + require('../package.json').version);
     await $('.skill-empty').waitFor();
     assert.ok(await $('.skill-empty').evaluate(el =>
       el.querySelector('small').getBoundingClientRect().top - el.querySelector('h3').getBoundingClientRect().bottom >= 4));
@@ -96,6 +97,10 @@ async function main() {
         if (name === 'skills') {
           const sizes = await $('.skill-actions button').evaluateAll(buttons => buttons.map(b => [b.offsetWidth, b.offsetHeight]));
           assert.deepEqual(sizes[0],sizes[1]);
+          const primary = $('.skill-actions .primary');
+          await primary.hover();
+          assert.equal(await primary.evaluate(b => globalThis.getComputedStyle(b).backgroundClip), 'padding-box');
+          assert.ok(await $('#preferences-title').evaluate(h => h.scrollWidth <= h.clientWidth && h.clientHeight < 30));
         }
         if (['mcp','health','project'].includes(name)) {
           const card = $(`[data-page=${name}] .settings-entry`).first();

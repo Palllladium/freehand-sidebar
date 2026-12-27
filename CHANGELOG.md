@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.8
+
+- Fix flickering images and repeated file requests while replies stream.
+- Show the extension version in Settings and align the Skills buttons.
+
 ## 1.1.7
 
 - Preview images by name and remove individual draft attachments with ×.

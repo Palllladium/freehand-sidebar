@@ -21,6 +21,7 @@ import { completeHistory, lastTurn } from './turn-outcome';
 import { localModels, wslExecutable, checkProject, connectToWsl, findLocalSource, shutDownWsl, toWindowsPath, toWslPath, WslSettings } from './wsl';
 
 export function activate(context: vscode.ExtensionContext) {
+  const sidebar = context.extension.packageJSON.version as string;
   let connection: FreehandConnection | undefined;
   let manual = false;
   let staleNotice = false;
@@ -33,7 +34,6 @@ export function activate(context: vscode.ExtensionContext) {
       }
       return;
     }
-    const sidebar = context.extension.packageJSON.version as string;
     const cache = context.globalState.get<{ at: number; items: unknown }>('compatibility.v1');
     const age = cache ? Date.now() - cache.at : Infinity;
     let rows;
@@ -1090,7 +1090,7 @@ export function activate(context: vscode.ExtensionContext) {
       const output = vscode.Uri.joinPath(context.extensionUri, 'out');
       current.webview.options = { enableScripts: true, localResourceRoots: [output] };
       current.webview.html = render(current.webview.asWebviewUri(vscode.Uri.joinPath(output, 'view.js')),
-        current.webview.cspSource);
+        current.webview.cspSource, sidebar);
       const listener = current.webview.onDidReceiveMessage((message: unknown) => {
         if (current !== view || !message || typeof message !== 'object' || !('type' in message)) return;
         if (message.type === 'layout' && 'layout' in message && validLayout(message.layout)) {

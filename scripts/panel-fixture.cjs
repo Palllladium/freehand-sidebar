@@ -1,7 +1,7 @@
 // Serve only this checkout's compiled panel. Never connect to a real extension host.
 const { render } = require('../out/panel');
 module.exports = async function interceptPanel(page) {
-  const html = render('https://panel.test/view.js', "'self'")
+  const html = render('https://panel.test/view.js', "'self'", require('../package.json').version)
     .replace('</head>', '<link rel="stylesheet" href="/theme.css"></head>');
   const theme = ':root{--vscode-editor-font-family:Consolas,monospace;--vscode-font-size:13px;--vscode-font-family:Segoe UI,sans-serif;--vscode-foreground:#ddd;--vscode-descriptionForeground:#aaa;--vscode-input-background:#222;--vscode-sideBar-background:#181818;--vscode-button-background:#186ab0;--vscode-button-foreground:white;}';
   await page.route('**/*', route => {
