@@ -18,11 +18,13 @@ async function main() {
       const fixture = { skills: [], tasks: rows, advanced: {}, context: {},
         connections:[{name:'Cloud',id:'cloud',model:'test',active:true},{name:'Local',id:'local',model:'x'.repeat(120)}],
         mcp:[{name:'demo',kind:'command',target:'/bin/bash'}],
-        health:{version:'0.1.6',pid:42,home:'/home/demo/.freehand',git:true,config_ok:true,disk_free:100,terminals:0},
+        health:{runtime:{title:'Managed · Automatic',detail:'0.2.1 · Update paused.',issue:42},version:'0.2.0',pid:42,home:'/home/demo/.freehand',git:true,config_ok:true,disk_free:100,terminals:0},
         trash:Array.from({length:15}, (_,i) => ({id:'t'+i,title:'Long chat '.repeat(20),cwd:'/demo/'.repeat(30)})),
         project: { project: 'demo', id: 'qa', items: [] }, git: { repo: true, branch: 'main', changes: 24 } };
       globalThis.acquireVsCodeApi = () => ({ getState() {return JSON.parse(globalThis.sessionStorage.getItem('saved'));},
         setState(value) {globalThis.sessionStorage.setItem('saved',JSON.stringify(value));}, postMessage(msg) {
+        if (msg.operation?.action === 'health') globalThis.runtimeRefresh = msg.operation.refresh;
+        if (msg.type.startsWith('runtime')) globalThis.runtimeAction = msg.type;
         if (msg.type === 'preview') globalThis.preview = msg.picture;
         if (msg.type === 'copyCode') {
           globalThis.copiedPath = msg.text;
@@ -118,6 +120,16 @@ async function main() {
           name: a.animationName || a.transitionProperty, target: a.effect.target.outerHTML.slice(0, 100), state: a.playState
         }))), [], `Unexpected motion on ${name} at ${width}`);
       }
+    }
+    assert.equal(await page.evaluate(()=>globalThis.runtimeRefresh),false);
+    await $('[data-page=health]').getByText('Refresh',{exact:true}).click();
+    await $('[data-page=health]:not([aria-busy])').waitFor();
+    assert.equal(await page.evaluate(()=>globalThis.runtimeRefresh),true);
+    const runtime = $('[data-page=health] .settings-entry').nth(1);
+    assert.match(await runtime.textContent(), /Update paused/);
+    for (const [label,action] of [['View issue','runtimeIssue'],['Update settings','runtimeSettings']]) {
+      await runtime.getByText(label).click();
+      assert.equal(await page.evaluate(()=>globalThis.runtimeAction),action);
     }
     await $('#preferences-title').click();
     assert.equal(await $('#preferences').isVisible(), true);

@@ -384,6 +384,16 @@ textarea:focus-visible { outline: none; }
 .choice[aria-current="true"], .choice:hover { background: var(--vscode-list-hoverBackground, var(--raised)); }
 #file-results .suggested { background: var(--vscode-list-inactiveSelectionBackground, var(--raised)); }
 .choice small { display: block; color: var(--muted); }
+#queued .question-chip { display: block; max-width: 100%; color: var(--accent); overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+#question-dialog { width: min(432px, calc(100% - 16px)); max-height: calc(100dvh - 16px); overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 14px; color: inherit; background: var(--panel); }
+#question-dialog::backdrop { background: #0005; }
+#question-dialog .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+#question-fields { display: grid; gap: 16px; margin-block: 16px; overflow-wrap: anywhere; }
+#question-fields > div { min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+#question-fields label { width: 100%; }
+#question-fields textarea { margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); padding: 8px; }
+#question-fields textarea:focus { border-color: var(--accent); }
+#question-fields button { text-align: left; white-space: normal; font-size: 12px; }
 #queued, #file-results { display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 7px 0; }
 #file-results { display: grid; max-height: 140px; overflow: auto; }
 #attachments, .message-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

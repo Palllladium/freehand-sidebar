@@ -116,6 +116,9 @@ export const createSession = (connection: FreehandConnection, cwd: string | null
 export const setFolderTrust = (connection: FreehandConnection, cwd: string, trusted: boolean) =>
   json(connection, '/api/trust', { cwd, trusted });
 
+export const answerQuestions = (connection: FreehandConnection, session: string, id: string, answers: string[] | null) =>
+  json(connection, `${sessionRoute(session)}/answer`, { id, answers });
+
 export const sendMessage = (connection: FreehandConnection, id: string, text: string, mode?: 'steer' | 'queue', images?: FreehandImage[]) =>
   json(connection, `${sessionRoute(id)}/message`, { text, mode, ...(images?.length && { images }) });
 

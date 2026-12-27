@@ -121,6 +121,17 @@ export function render(script: Uri, cspSource: string, sidebarVersion: string): 
     <form method="dialog"><button class="icon-button" aria-label="Close preview">${icon('close')}</button></form>
     <img alt="">
   </dialog>
+  <dialog closedby="any" id="question-dialog" aria-labelledby="question-title">
+    <div class="popover-title"><h2 id="question-title">Questions from Freehand</h2>
+      <button type="button" class="icon-button" id="question-close" aria-label="Close questions">${icon('close')}</button>
+    </div>
+    <div id="question-fields"></div>
+    <p class="usage-caption">Sending or skipping may resume the agent or start a new turn.</p>
+    <div class="settings-actions">
+      <button type="button" id="question-skip" class="secondary">Skip request</button>
+      <button type="button" id="question-send" class="primary">Send answers</button>
+    </div>
+  </dialog>
   <dialog closedby="any" id="preferences" aria-labelledby="preferences-title">
     <div class="popover-title">${icon('settings')}<h2 id="preferences-title">Freehand settings <span title="Freehand Sidebar extension version">v${sidebarVersion}</span></h2>
       <button type="button" class="icon-button" id="settings-close" aria-label="Close settings">${icon('close')}</button>

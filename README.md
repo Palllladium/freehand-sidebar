@@ -29,9 +29,9 @@ Try selecting a function in your editor and running **Freehand: Add Editor Selec
 
 Only open trusted projects. Freehand can read files, execute commands and send content to the selected provider.
 
-## What's new in 1.1.8
+## What's new in 1.1.10
 
-Inline images stay visible while the rest of a reply streams in. Find your Sidebar version next to the Settings title.
+Answer Freehand 0.2.0 questions without losing your draft. Check **Settings → Server** for the [managed runtime](docs/compatibility.md) and opt in to signed update approvals.
 
 | Sessions · Resume a project | Chat · Inspect commands, math and code |
 | --- | --- |

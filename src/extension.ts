@@ -1,4 +1,5 @@
 import { compatibility, compatibilityPage, fetchAdvisories, parseAdvisories } from './compatibility';
+import { runtimeUpdates } from './runtime';
 import { localImagePath } from './local-image';
 import { tempImage } from './temp-image';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,7 +7,7 @@ import { posix } from 'node:path';
 import * as vscode from 'vscode';
 import { codeFence, decodeText, MAX_IMAGE_BYTES, MAX_MESSAGE_WITH_FILES, MAX_TEXT_BYTES, messageWithFiles } from './attachments';
 import {
-  json, trashSession, newWorktree, branchSession, exportSession, tasks, archiveSessions, configureSession, createSession, findFiles, flagSession, FreehandConnection, FreehandError, interrupt,
+  answerQuestions, json, trashSession, newWorktree, branchSession, exportSession, tasks, archiveSessions, configureSession, createSession, findFiles, flagSession, FreehandConnection, FreehandError, interrupt,
   parseSignInLink, readChanges, readCommands, readConversation, readFileInfo, readModels, readOverview, readReplyImage, readSessionImage, readTurnOutcome, readUsage, renameSession,
   rewindPreview, rewindSession, searchSessions, sendMessage, setFolderTrust, stopDaemon, streamEvents, undoLatest, withdraw,
 } from './freehand';
@@ -25,6 +26,12 @@ export function activate(context: vscode.ExtensionContext) {
   let connection: FreehandConnection | undefined;
   let manual = false;
   let staleNotice = false;
+  const updates = runtimeUpdates(context.globalState, sidebar);
+  function updateMode(isManual = manual) {
+    const config = vscode.workspace.getConfiguration('freehandSidebar');
+    if (isManual || !config.get('managedRuntime', false)) return 'external';
+    return config.get('runtimeUpdates', false) ? 'automatic' : 'pinned';
+  }
   let pendingBulletin: ReturnType<typeof fetchAdvisories> | undefined;
   async function checkCompatibility(interactive: boolean) {
     const version = connection && shared.overview?.version;
@@ -60,6 +67,7 @@ export function activate(context: vscode.ExtensionContext) {
     if (selected === action) await vscode.env.openExternal(vscode.Uri.parse(notice?.url ?? compatibilityPage));
   }
   function automaticCheck() {
+    if (connection && updateMode() === 'automatic') void updates.check().catch(() => undefined);
     if (vscode.workspace.getConfiguration('freehandSidebar').get('compatibilityAlerts', false)) {
       void checkCompatibility(false).catch(() => undefined);
     }
@@ -233,7 +241,8 @@ export function activate(context: vscode.ExtensionContext) {
   async function start(candidate?: FreehandConnection) {
     const previousScope = shared.scope;
     disconnect(candidate ? 'Connecting…' : 'Starting Freehand in WSL…', !!candidate);
-    const active = candidate ?? await connectToWsl(wslSettings());
+    const runtime = updateMode(!!candidate) === 'automatic' ? updates.plan() : undefined;
+    const active = candidate ?? await connectToWsl({ ...wslSettings(), runtime });
     // WSL can print its sign-in URL before Windows forwards the new localhost port.
     let overview: FreehandOverview | undefined;
     for (let attempt = 0; ; attempt++) {
@@ -258,7 +267,13 @@ export function activate(context: vscode.ExtensionContext) {
     broadcast({ connected: true, overview, scope, environment: manual ? undefined : 'WSL', status: '', usageAt: undefined, usage: undefined, usageChecked: false, usageLoading: false, usageError: undefined });
     if (active.stale && !staleNotice) {
       staleNotice = true;
-      void vscode.window.showInformationMessage('Freehand is still using an older server for active work. Reconnect after it finishes to use the new build.');
+      void vscode.window.showInformationMessage('Freehand is still using an older server for active work. After work finishes, reload the VS Code window to use the new build.');
+    }
+    if (runtime && overview.version) {
+      void updates.connected(runtime, overview.version).catch(() => undefined);
+      if (!active.stale && runtime.target !== runtime.fallback && overview.version === runtime.fallback) {
+        void vscode.window.showWarningMessage(`Freehand ${runtime.target} was not installed. Still using ${runtime.fallback}. Check uv and package access in WSL.`);
+      }
     }
     automaticCheck();
     if (!manual) void current().handle({ type: 'usage' });
@@ -629,6 +644,15 @@ export function activate(context: vscode.ExtensionContext) {
         post({ type: 'replyImage', id, seq, url: active === connection && id === state.conversation?.state.id ? url : undefined });
         return;
       }
+      if (request.type === 'runtimeSettings') {
+        await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:palllladium.freehand-sidebar runtime');
+        return;
+      }
+      if (request.type === 'runtimeIssue') {
+        const info = updates.status(updateMode(), shared.overview?.version ?? '');
+        if (info.issue) await vscode.env.openExternal(vscode.Uri.parse(`https://github.com/Palllladium/freehand-sidebar/issues/${info.issue}`));
+        return;
+      }
       if (request.type === 'settings') {
         const { seq, operation } = request;
         const active = connection;
@@ -645,6 +669,15 @@ export function activate(context: vscode.ExtensionContext) {
               ? await login(active, operation.service, operation.action === 'signIn',
                 url => vscode.env.openExternal(vscode.Uri.parse(url)))
               : await settingsRequest(active, operation, state.conversation?.state, wslSettings());
+          if (operation.action === 'health' && result) {
+            const info = result as HealthInfo;
+            const mode = updateMode();
+            if (mode === 'automatic') {
+              const check = updates.check(operation.refresh).catch(() => undefined);
+              if (operation.refresh) await check;
+            }
+            info.runtime = updates.status(mode, info.version);
+          }
           if (active === connection && ['activate', 'removeConnection', 'addConnection', 'useAccount', 'modelList', 'saveAdvanced', 'checkLogin'].includes(operation.action)) invalidateModels();
           if (['restore', 'activate', 'useAccount'].includes(operation.action) && active === connection) {
             await updateOverview(active);
@@ -896,6 +929,15 @@ export function activate(context: vscode.ExtensionContext) {
           if (!session) throw new Error('Open a Freehand session first.');
           if (request.type === 'openSource') {
             await openSource(active, session, request.reference);
+          } else if (request.type === 'answer') {
+            // A non-blocking question may start a new turn, including on explicit skip.
+            const pending = session.questions?.find(q => q.id === request.id);
+            if (!pending || (request.answers !== null && request.answers.length !== pending.questions.length)) return;
+            await checkProject(wslSettings(), session.project ?? session.cwd);
+            const current = state.conversation?.state;
+            if (disposed || connection !== active || !state.streaming || current?.id !== session.id || current.stopping
+              || current.elsewhere || !current.questions?.some(q => q.id === request.id)) return;
+            await answerQuestions(active, session.id, request.id, request.answers);
           } else if (request.type === 'send') {
             if (!state.streaming || session.elsewhere || session.stopping) throw new Error('Wait until the session is ready.');
             const text = messageWithFiles(request.text, request.files ?? []);
@@ -928,7 +970,7 @@ export function activate(context: vscode.ExtensionContext) {
             if (!profile || profile.id === (session.connection || 'current') || ![profile.model, ...profile.models].includes(request.model))
               throw new Error('Connection changed. Reopen the model picker.');
             const confirmed = await vscode.window.showWarningMessage(`Make ${profile.name} · ${request.model} the Freehand default?`,
-              { modal: true, detail: 'Freehand cannot switch connections in this chat. Start a blank chat without sharing history or draft. ' +
+              { modal: true, detail: 'Start a blank chat without sharing history or draft. ' +
                 'This changes the default for all new chats, even if creation fails. Folder: ' + (session.project || 'New standalone workspace') }, 'Make default and start chat');
             if (!confirmed || connection !== active || state.conversation?.state.id !== session.id || state.conversation.state.busy || settingsBusy) return;
             if (session.project) await checkProject(wslSettings(), session.project);
@@ -1113,7 +1155,7 @@ export function activate(context: vscode.ExtensionContext) {
         const pane = panes.get(message.pane);
         if (!pane) return;
         // An event may arrive after a chat switch; never apply it to the new occupant.
-        if (['send', 'stop', 'withdraw', 'changes', 'rewind', 'attachFiles', 'openSource'].includes(message.type)
+        if (['send', 'answer', 'stop', 'withdraw', 'changes', 'rewind', 'attachFiles', 'openSource'].includes(message.type)
             && (!('target' in message) || !pane.session || message.target !== pane.session)) {
           if (message.type === 'send') pane.post({ type: 'sendFailed' });
           return;

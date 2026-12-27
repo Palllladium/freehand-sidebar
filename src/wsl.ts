@@ -1,3 +1,4 @@
+import { validVersion } from './runtime';
 import { runtimePin } from './compatibility';
 import { execFile } from 'node:child_process';
 import { join, posix } from 'node:path';
@@ -27,6 +28,7 @@ export interface WslSettings {
   projectChecks: Record<string, string[]>;
   legacyCheck: boolean;
   managed?: boolean;
+  runtime?: { target: string; fallback: string };
 }
 
 async function runWsl(settings: WslSettings, args: string[], timeout: number): Promise<string> {
@@ -53,15 +55,26 @@ async function runWsl(settings: WslSettings, args: string[], timeout: number): P
 // concurrent windows from launching duplicate servers even when launch paths differ.
 // This script runs under the same lock as the ordinary launcher. Each pin has
 // its own uv tool directory. Keep older installs intact for rollback.
-export const managedLaunch = `set -eu
-base="$HOME/.local/share/freehand-sidebar/${runtimePin}"
+function managedScript(target: string, fallback: string) {
+  // Both parameters are restricted to decimal version triples, even after signature verification.
+  if (!validVersion(target) || !validVersion(fallback)) throw new Error('Invalid managed runtime version.');
+  return `set -eu
+root="$HOME/.local/share/freehand-sidebar"
+base="$root/${target}"
 export UV_TOOL_DIR="$base/tools" UV_TOOL_BIN_DIR="$base/bin"
 bin="$UV_TOOL_BIN_DIR/freehand"
 if [ ! -x "$bin" ]; then
-  uv --no-config --no-progress tool install --no-python-downloads --python '>=3.10' 'freehand-ai==${runtimePin}' >&2
+  if ! uv --no-config --no-progress tool install --no-python-downloads --python '>=3.10' 'freehand-ai==${target}' >&2; then
+    [ '${target}' != '${fallback}' ] || exit 1
+    export UV_TOOL_DIR="$root/${fallback}/tools" UV_TOOL_BIN_DIR="$root/${fallback}/bin"
+    bin="$UV_TOOL_BIN_DIR/freehand"
+    [ -x "$bin" ] || exit 1
+  fi
 fi
 if [ "$#" -gt 0 ]; then exec "$@" "$bin" web --background; fi
 exec "$bin" web --background`;
+}
+export const managedLaunch = managedScript(runtimePin, runtimePin);
 
 export function launchCommand(managed = false): string {
   return 'if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh" --no-use; '
@@ -83,7 +96,8 @@ export function launchArgs(settings: WslSettings) {
     throw new Error('Managed Freehand cannot replace a custom WSL launcher. Disable managedRuntime or configure a wrapper that accepts {runtime}.');
   }
   if (placeholder) launcher.pop();
-  const command = settings.managed ? [managedLaunch, ...launcher] : [...launcher, ...(placeholder ? ['freehand'] : [])];
+  const script = settings.runtime ? managedScript(settings.runtime.target, settings.runtime.fallback) : managedLaunch;
+  const command = settings.managed ? [script, ...launcher] : [...launcher, ...(placeholder ? ['freehand'] : [])];
   return ['/bin/bash', '-c', launchCommand(settings.managed), 'freehand-sidebar', ...command];
 }
 
@@ -91,7 +105,7 @@ export async function connectToWsl(settings: WslSettings) {
   // Allow extra time for the optional first package download.
   const stdout = await runWsl(settings, launchArgs(settings), settings.managed ? 180000 : 90000).catch(error => {
     if (!settings.managed) throw error;
-    throw new Error(`Could not start managed Freehand ${runtimePin}. Check uv, Python 3.10+ and package access in WSL, or disable managedRuntime.`);
+    throw new Error(`Could not start managed Freehand ${settings.runtime?.target ?? runtimePin}. Check uv, Python 3.10+ and package access in WSL, or disable managedRuntime.`);
   });
   try {
     const { url, stale } = JSON.parse(stdout) as { url: string; stale?: boolean };

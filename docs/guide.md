@@ -21,6 +21,10 @@ In Sessions, use **Project options** (sliders next to the pin) beside a folder t
 
 Click an image name to preview it. In a draft, **×** removes only that attachment.
 
+## Agent questions
+
+Freehand 0.2.0 can ask one or more questions. Select **Waiting for you** (paused) or **Question** (non-blocking) above the draft, pick suggestions or type answers, then send. **Skip request** explicitly declines the entire request. Both answering and skipping can resume work or start a new turn. Closing the dialog does neither. Unsubmitted answers are not persisted across chat changes or reloads.
+
 ## Models
 
 The picker lists the current chat’s models and saved models from other connections. Freehand 0.1.3 may also save a model or effort change as a default. Choosing **↗ New chat** requires confirmation: this makes the other connection the default and starts a blank chat without forwarding history or the draft. The default may change even if chat creation fails. No generation starts from the picker.
@@ -75,7 +79,7 @@ For **Freehand: Check Freehand Compatibility**, optional alerts and version-pinn
 - If auto-connect fails, check `freehandSidebar.wslDistro` and `freehandSidebar.wslUser`. Custom wrappers use an absolute Linux path in `freehandSidebar.wslLauncher` and space-separated `freehandSidebar.wslLauncherArgs`. The extension appends `web --background`.
 - In a Remote-WSL window use the project picker. **Freehand: Stop Background Server** stops Freehand. **Freehand: Shut Down WSL** stops all distributions and their processes after confirmation.
 
-Tested against Freehand 0.1.3 in Ubuntu WSL. This version does not expose child-run monitoring, structured plans or approval requests in this interface. Markdown is never an authorization. The local Freehand web API may change between versions.
+Agent questions are not permission prompts. This interface does not expose structured approval requests. Markdown is never an authorization. The local Freehand web API may change between versions.
 
 ## Optional project checks
 

@@ -7,10 +7,14 @@ import { MAX_MESSAGE_CHARS, MAX_TEXT_BYTES } from './attachments';
 export function isRequest(message: unknown): message is FreehandRequest {
   if (!message || typeof message !== 'object' || !('type' in message)) return false;
   switch (message.type) {
-    case 'ready': case 'reconnect': case 'refresh': case 'manual':
+    case 'runtimeSettings': case 'runtimeIssue': case 'ready': case 'reconnect': case 'refresh': case 'manual':
     case 'stop': case 'models': case 'sessions': case 'projects': case 'commands': case 'attachFiles': return true;
     case 'settings': return 'seq' in message && Number.isSafeInteger(message.seq)
       && 'operation' in message && validSettings(message.operation);
+    case 'answer': return 'id' in message && typeof message.id === 'string' && /^[a-f0-9]{12}$/.test(message.id)
+      && 'answers' in message && (message.answers === null || (Array.isArray(message.answers)
+        && message.answers.length >= 1 && message.answers.length <= 3
+        && message.answers.every(a => typeof a === 'string' && a.length <= 10000 && !!a.trim())));
     case 'undo': return 'session' in message && typeof message.session === 'string'
       && 'commit' in message && typeof message.commit === 'string' && /^[a-f0-9]{7,64}$/.test(message.commit)
       && 'n' in message && typeof message.n === 'number' && Number.isSafeInteger(message.n) && message.n >= 0;
@@ -70,7 +74,8 @@ function validSettings(value: unknown): boolean {
     case 'accounts': case 'presets': return true;
     case 'signIn': case 'checkLogin': case 'useAccount': return op.service === 'chatgpt' || op.service === 'copilot';
     case 'restore': return typeof op.id === 'string' && /^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(op.id);
-    case 'health': case 'trash': case 'advanced': case 'project': case 'workspaces': return true;
+    case 'health': return op.refresh === undefined || typeof op.refresh === 'boolean';
+    case 'trash': case 'advanced': case 'project': case 'workspaces': return true;
     case 'saveScripts': return typeof op.id === 'string' && /^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(op.id)
       && [op.items, op.previous].every(items => Array.isArray(items) && items.length <= 30
         && items.every(i => i && bounded(i.name, 60) && bounded(i.command, 4000)

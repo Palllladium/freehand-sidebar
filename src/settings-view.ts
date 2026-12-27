@@ -468,7 +468,7 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
   }
 
   async function serverInfo() {
-    const info = await request<HealthInfo>({ action: 'health' });
+    const info = await request<HealthInfo>({ action: 'health', refresh: !!body.childElementCount });
     actions(element('h3', `Freehand ${info.version}`), button('Refresh', load));
     const metrics = element('div', '', 'metrics');
     metrics.append(element('strong', `${info.terminals} terminals`), element('strong', `${(info.disk_free / 2 ** 30).toFixed(1)} GiB free`));
@@ -477,6 +477,11 @@ function setupSection(tab: Tab, section: HTMLElement, host: SettingsHost, dialog
     badge(server, info.busy ? 'Busy' : 'Idle');
     if (info.home) pathLine(server.querySelector('small')!, info.home, 'Copy Freehand home');
     body.append(metrics);
+    if (info.runtime) {
+      const links = [button('Update settings', () => host.postMessage({ type: 'runtimeSettings' }))];
+      if (info.runtime.issue) links.push(button('View issue', () => host.postMessage({ type: 'runtimeIssue' })));
+      entry(info.runtime.title, info.runtime.detail, ...links);
+    }
     entry(info.config_ok ? 'Configuration OK' : 'Check config.json', info.git ? 'Git available' : 'Git missing');
     body.append(element('small', `Checked ${new Date().toLocaleTimeString()}`));
   }

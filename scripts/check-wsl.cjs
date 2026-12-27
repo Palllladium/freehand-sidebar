@@ -61,6 +61,13 @@ for line in sys.stdin:
     c.save_messages([dict(items=0,text='QA test',time=time.time())])
     c.agent.journal('assistant',text='Sample reply')
     threading.Thread(target=http.serve_forever,daemon=True).start()
+    if '--fixture' in sys.argv and hasattr(c, 'questions'):
+        def ask():
+            c.questions({'wait':True,'questions':[{'title':'Which mode?', 'options':['Test','Demo']}]}, lambda: None)
+        threading.Thread(target=ask,daemon=True).start()
+        for _ in range(100):
+            if c.questions.snapshot(): break
+            time.sleep(0.01)
     print(server.address(http,hub),flush=True)
     sys.stdin.readline()
     http.shutdown()
@@ -85,6 +92,14 @@ async function main() {
     const id = row.id;
     const original = await api.readConversation(con, id);
     assert.equal(original.state.id, id);
+    if (fixture && 'questions' in original.state) {
+      const [pending] = original.state.questions;
+      assert.equal(pending.questions[0].title, 'Which mode?');
+      await api.answerQuestions(con, id, pending.id, ['Test']);
+      assert.deepEqual((await api.readConversation(con, id)).state.questions, []);
+      await assert.rejects(api.answerQuestions(con, id, pending.id, null));
+      console.log('Blocking question, submitted answer and stale request rejection OK');
+    }
     assert.ok(original.history.some(entry => entry.text === 'QA test'));
     assert.match(await api.readReplyImage(con, id, 'image test.png'), /^data:image\/png;base64,/);
     await assert.rejects(api.readReplyImage(con, id, 'not.png'));

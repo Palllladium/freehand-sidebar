@@ -8,6 +8,7 @@ const store = new Map();
 const subscriptions = new Map();
 const sent = [];
 const interrupted = [];
+const answers = [];
 const sessions = ['A','B','C','D'].map(id => ({ id, title:`Chat ${id}`, model:'gpt-test', cwd:'/demo', busy:false }));
 const extra = Array.from({length: 120}, (_, i) => ({...sessions[0], id:'older-'+i, title:'Earlier chat '+i}));
 let failCreate = false;
@@ -54,6 +55,10 @@ Object.assign(api, {
     return {id:'C'};
   },
   sendMessage: async (_, id, text) => { sent.push({id,text}); },
+  answerQuestions: async (_, session, id, values) => {
+    answers.push({session,id,values});
+    subscriptions.get(session)({type:'questions_changed',state:{questions:[]}});
+  },
   interrupt: async (_, id) => { interrupted.push(id); },
 });
 async function main() {
@@ -153,6 +158,30 @@ async function main() {
     assert.equal(directStates[0].overview,undefined, 'Direct open should skip the session picker');
     assert.equal(profileReads,1); assert.equal(usageReads,1);
     if (turns > 60) console.log(`Opened three ${turns*2}-message demo chats including automated clicks in ${Date.now()-started} ms`);
+    const question = {id:'123456789abc',wait:true,questions:[{title:'Which build?',options:['Debug','Release']},{title:'Notes?'}]};
+    const ask = () => subscriptions.get('A')({type:'questions_changed',state:{questions:[question]}});
+    ask();
+    const chip = a.locator('.question-chip');
+    await chip.click();
+    assert.equal(await b.locator('.question-chip').count(),0);
+    assert.ok(await a.locator('#question-send').isDisabled());
+    await a.getByRole('button',{name:'Debug'}).click();
+    await a.locator('#question-fields textarea').last().fill('Use test data');
+    ask();
+    await page.keyboard.press('Escape');
+    receive({pane:0,type:'answer',target:'B',id:question.id,answers:null});
+    await chip.click();
+    assert.deepEqual(answers,[]);
+    await a.locator('#question-send').click();
+    await chip.waitFor({state:'hidden'});
+    assert.deepEqual(answers,[{session:'A',id:question.id,values:['Debug','Use test data']}]);
+    assert.equal(await a.locator('#draft').inputValue(),'keep A');
+    ask();
+    await chip.click();
+    await a.locator('#question-skip').click();
+    await chip.waitFor({state:'hidden'});
+    assert.equal(answers[1].values,null);
+    console.log('Question routing, suggestions, free text, explicit skip and draft isolation OK');
     for (const panel of [a,b]) await checkMenu(panel);
     await checkMenu(c,true);
     await checkComposer(c,false);

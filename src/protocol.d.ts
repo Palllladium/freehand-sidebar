@@ -37,6 +37,7 @@ interface FreehandSessionState {
   pinned?: boolean;
   context_tokens?: number;
   context_window?: number;
+  questions?: { id: string; wait: boolean; questions: { title: string; options?: string[] }[] }[];
   queued_messages?: { id: string; text: string; mode: 'steer' | 'queue'; images?: { name: string; picture: string }[] }[];
 }
 
@@ -115,7 +116,8 @@ type SettingsAction =
   | { action: 'context' | 'git'; id: string }
   | { action: 'signIn' | 'checkLogin' | 'useAccount'; service: 'chatgpt' | 'copilot' }
   | { action: 'skills' | 'mcp' | 'connections' | 'tasks' }
-  | { action: 'health' | 'trash' | 'advanced' | 'workspaces' | 'project' }
+  | { action: 'health'; refresh?: boolean }
+  | { action: 'trash' | 'advanced' | 'workspaces' | 'project' }
   | { action: 'restore'; id: string }
   | { action: 'saveAdvanced'; values: Record<string, number | null> }
   | { action: 'saveScripts'; id: string; items: ProjectScript[]; previous: ProjectScript[] }
@@ -129,8 +131,9 @@ interface LocalModel { id: string; context?: number }
 interface ServicePreset { name: string; provider: string; address: string; model: string; google?: boolean }
 interface Account { id: 'chatgpt' | 'copilot'; name: string; present: boolean; current: boolean }
 interface LoginProgress { code?: string; done: boolean; opened: boolean }
-type FreehandRequest = { type: 'ready' | 'reconnect' | 'refresh' | 'manual' | 'stop' | 'models' | 'sessions' | 'projects' | 'commands' | 'attachFiles' }
+type FreehandRequest = { type: 'runtimeSettings' | 'runtimeIssue' | 'ready' | 'reconnect' | 'refresh' | 'manual' | 'stop' | 'models' | 'sessions' | 'projects' | 'commands' | 'attachFiles' }
   | { type: 'settings'; seq: number; operation: SettingsAction }
+  | { type: 'answer'; id: string; answers: string[] | null }
   | { type: 'undo'; session: string; commit: string; n: number }
   | { type: 'dismissStatus'; status: string }
   | { type: 'new'; project?: string }
@@ -172,6 +175,7 @@ interface ProjectInfo {
 
 }
 interface HealthInfo {
+  runtime?: { title: string; detail: string; issue?: number };
   version: string; busy: boolean; git: boolean; disk_free: number; config_ok: boolean;
   home: string; pid: number; terminals: number;
 }

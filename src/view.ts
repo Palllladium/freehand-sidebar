@@ -1146,6 +1146,7 @@ function mount(controls: PaneControls): ChatView {
       selecting = heldSelection = false;
       pendingHistory = false;
       pendingEvents = [];
+      clearQuestions();
       byId<HTMLDialogElement>('image-preview').close();
       find.close(false);
       if (sessionId) {
@@ -1848,10 +1849,70 @@ function mount(controls: PaneControls): ChatView {
     }
   }
 
+  // Only an explicit click answers or skips. Never consume a normal draft, steal
+  // focus on arrival, or rebuild an open form on a streaming state update.
+  const questionDialog = byId<HTMLDialogElement>('question-dialog');
+  const questionFields = byId('question-fields');
+  const answer = byId<HTMLButtonElement>('question-send');
+  const skip = byId<HTMLButtonElement>('question-skip');
+  byId('question-close').onclick = () => questionDialog.close();
+  function clearQuestions() {
+    questionDialog.close();
+    answer.onclick = skip.onclick = questionFields.oninput = null;
+    questionFields.replaceChildren();
+    delete questionDialog.dataset.request;
+  }
+  function answerValues() {
+    return [...questionFields.querySelectorAll('textarea')].map(input => input.value.trim());
+  }
+  function validateAnswers() { answer.disabled = skip.disabled || !answerValues().every(Boolean); }
+  function showQuestions(request: NonNullable<FreehandSessionState['questions']>[number]) {
+    if (questionDialog.dataset.request !== request.id) {
+      questionDialog.dataset.request = request.id;
+      questionFields.replaceChildren();
+      for (const question of request.questions) {
+        const field = node('div');
+        const label = node('label', question.title);
+        const input = document.createElement('textarea');
+        input.rows = 2;
+        input.maxLength = 10000;
+        input.placeholder = 'Your answer';
+        label.append(input);
+        field.append(label);
+        for (const option of question.options ?? []) {
+          const choice = node('button', option, 'secondary');
+          choice.onclick = () => { input.value = option; input.focus(); validateAnswers(); };
+          field.append(choice);
+        }
+        questionFields.append(field);
+      }
+    }
+    questionFields.oninput = validateAnswers;
+    validateAnswers();
+    answer.onclick = () => host.postMessage({ type: 'answer', id: request.id, answers: answerValues() });
+    skip.onclick = () => host.postMessage({ type: 'answer', id: request.id, answers: null });
+    questionDialog.showModal();
+  }
+
   function renderQueue(session: FreehandSessionState) {
     const list = byId('queued');
     list.replaceChildren();
-    list.hidden = !session.queued_messages?.length;
+    const requests = session.questions ?? [];
+    const blocked = !!(state?.working || !state?.streaming || session.elsewhere || session.stopping);
+    if (questionDialog.dataset.request && !requests.some(request => request.id === questionDialog.dataset.request)) clearQuestions();
+    skip.disabled = blocked;
+    if (questionDialog.open) validateAnswers();
+    list.hidden = !session.queued_messages?.length && !requests.length;
+    for (const request of requests) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'question-chip secondary';
+      chip.disabled = blocked;
+      chip.textContent = (request.wait ? 'Waiting for you · ' : 'Question · ') + request.questions[0].title;
+      chip.title = chip.textContent;
+      chip.onclick = () => showQuestions(request);
+      list.append(chip);
+    }
     for (const queued of session.queued_messages ?? []) {
       const chip = node('button', `Take back ${queued.mode === 'steer' ? 'steer' : 'queued message'}`, 'secondary attachment');
       chip.setAttribute('type', 'button');

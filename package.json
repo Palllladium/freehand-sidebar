@@ -24,7 +24,7 @@
   "os": [
     "win32"
   ],
-  "version": "1.1.8",
+  "version": "1.1.10",
   "overrides": {
     "katex": "0.19.1"
   },
@@ -178,6 +178,12 @@
           "default": false,
           "scope": "application",
           "description": "Check the public GitHub compatibility bulletin in the background once a day. Versions are compared locally. No installation or telemetry."
+        },
+        "freehandSidebar.runtimeUpdates": {
+          "type": "boolean",
+          "scope": "application",
+          "default": false,
+          "markdownDescription": "With `#freehandSidebar.managedRuntime#`, check GitHub daily for signed runtime approvals. Use approved Freehand versions on subsequent WSL launches. Downloads Python packages and shares your Freehand profile. Disable to return to the release pin."
         },
         "freehandSidebar.managedRuntime": {
           "type": "boolean",

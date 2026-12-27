@@ -55,7 +55,7 @@ jobs:
         if: steps.smoke.outcome == 'failure'
         run: python scripts/check-launch.py && node scripts/check-wsl.cjs --linux --fixture
 
-  # Only this fresh job can file issues. It never checks out or executes package code.
+  # Never grant the job running PyPI code any write permissions.
   report:
     needs: check
     if: always() && needs.check.outputs.repeated == 'failure' && github.repository == 'Palllladium/freehand-sidebar' && github.event_name != 'workflow_dispatch'
@@ -76,3 +76,24 @@ jobs:
           if ! grep -Fxq "$title" <<< "$titles"; then
             gh issue create --title "$title" --body "Two isolated API checks failed. This is a signal for review, not a confirmed regression. [Workflow run]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID). Please do not share sign-in links or private logs."
           fi
+
+  propose:
+    needs: check
+    if: success() && needs.check.outputs.repeated == 'skipped' && github.repository == 'Palllladium/freehand-sidebar' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Propose a review only after a clean first pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PAIR: ${{ needs.check.outputs.pair }}
+        run: python3 scripts/propose-runtime.py

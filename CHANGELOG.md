@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.10
+
+- Show runtime status in Server and optionally follow signed Freehand approvals on the next launch.
+
+## 1.1.9
+
+- Update the optional managed WSL runtime to Freehand 0.2.0.
+- Answer or skip agent questions without replacing the chat draft.
+
 ## 1.1.8
 
 - Fix flickering images and repeated file requests while replies stream.

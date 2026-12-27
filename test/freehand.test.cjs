@@ -505,6 +505,15 @@ test('advisories match exact versions and can only open issues in the public Sid
   parseAdvisories(require('../docs/advisories.json'));
 });
 
+test('question replies must be explicit, bounded and scoped to a request', () => {
+  const request = {type:'answer',id:'a123456789bc'};
+  assert.equal(isRequest(request),false);
+  for (const answers of [null,['Option'],['a','b','c']]) assert.equal(isRequest({...request,answers}),true);
+  for (const answers of [[],false,[' '],[3],['a','b','c','d'],['x'.repeat(10001)]])
+    assert.equal(isRequest({...request,answers}),false);
+  assert.equal(isRequest({...request,id:'bad',answers:null}),false);
+});
+
 test('managed launch uses a release pin and never replaces an existing WSL wrapper', async () => {
   const { managedLaunch, connectToWsl, launchArgs } = require('../out/wsl');
   const { runtimePin } = require('../out/compatibility');
