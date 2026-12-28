@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.12
+
+- Separate suggested answers from custom replies and keep long questions readable.
+- Attach dropped PDFs by path or temporary copy. Distinguish missing file undo from reply errors.
+
+## 1.1.11
+
+- Reopen large running chats from recent history and load older turns on demand.
+- Distinguish slow requests from a disconnected server.
+
 ## 1.1.10
 
 - Show runtime status in Server and optionally follow signed Freehand approvals on the next launch.

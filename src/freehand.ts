@@ -47,6 +47,7 @@ async function request(connection: FreehandConnection, route: string, signal: Ab
       signal,
     });
   } catch {
+    if (signal.aborted && signal.reason?.name === 'TimeoutError') throw timeoutError();
     throw new FreehandError('Could not reach the Freehand server on localhost.', 0);
   }
   if (response.status === 403) {
@@ -64,8 +65,19 @@ async function request(connection: FreehandConnection, route: string, signal: Ab
 }
 
 export async function json<T>(connection: FreehandConnection, route: string, body?: Record<string, unknown>, timeout = 8000): Promise<T> {
-  const response = await request(connection, route, AbortSignal.timeout(timeout), body);
-  try { return await response.json() as T; } catch { throw new Error('Freehand returned an invalid response.'); }
+  return readJson<T>(connection, route, AbortSignal.timeout(timeout), body);
+}
+
+function timeoutError() {
+  return new FreehandError('Freehand took too long to respond. The server may still be working.', 408, 'timeout');
+}
+
+async function readJson<T>(connection: FreehandConnection, route: string, signal: AbortSignal, body?: Record<string, unknown>) {
+  const response = await request(connection, route, signal, body);
+  try { return await response.json() as T; } catch {
+    if (signal.aborted && signal.reason?.name === 'TimeoutError') throw timeoutError();
+    throw new Error('Freehand returned an invalid response.');
+  }
 }
 
 export async function readOverview(connection: FreehandConnection): Promise<FreehandOverview> {
@@ -107,8 +119,52 @@ function sessionRoute(id: string): string {
   return `/api/sessions/${id}`;
 }
 
-export const readConversation = (connection: FreehandConnection, id: string) =>
-  json<FreehandConversation>(connection, sessionRoute(id));
+// The byte offset is in Freehand's append-only journal, not the size of the
+// rendered Markdown. Keep ordinary chats intact for search and session outline.
+const fullHistoryLimit = 12 * 1024 * 1024;
+const cursor = /^[0-9]{1,12}:[0-9]{1,20}$/;
+function historySignal(cancel?: AbortSignal) {
+  const timeout = AbortSignal.timeout(45000);
+  return cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+}
+
+export async function readConversation(connection: FreehandConnection, id: string, cancel?: AbortSignal) {
+  const path = sessionRoute(id);
+  const signal = historySignal(cancel);
+  const read = (suffix: string) => readJson<FreehandConversation>(connection, path + suffix, signal);
+  // Freehand can return history_changed if a busy journal changed during all
+  // three of its snapshot attempts. Retry the read only, never the user's turn.
+  const recent = await read('?history=recent').catch(error => {
+    if (error instanceof FreehandError && error.code === 'history_changed' && !signal.aborted) return read('?history=recent');
+    throw error;
+  });
+  if (!recent.older || !cursor.test(recent.older) || Number(recent.older.split(':')[1]) > fullHistoryLimit) return recent;
+  try { return await read(''); }
+  catch (error) {
+    if (!cancel?.aborted && error instanceof FreehandError && (error.code === 'timeout' || error.code === 'history_changed')) return recent;
+    throw error;
+  }
+}
+
+export async function readEarlier(connection: FreehandConnection, id: string, before: string, cancel?: AbortSignal) {
+  if (!cursor.test(before)) throw new Error('Invalid history cursor.');
+  const route = `${sessionRoute(id)}?history=recent&before=${encodeURIComponent(before)}`;
+  const page = await readJson<HistoryPage>(connection, route, historySignal(cancel));
+  if (!Array.isArray(page.history) || (page.older && (!cursor.test(page.older) ||
+      Number(page.older.split(':')[0]) >= Number(before.split(':')[0])))) throw new Error('Invalid history page.');
+  return page;
+}
+
+// A fresh snapshot can start later as new turns arrive. Preserve previously
+// loaded turns only at a matching boundary, never across a rewind or a gap.
+export function retainEarlier(next: FreehandConversation, previous?: FreehandConversation): FreehandConversation {
+  if (!next.older || previous?.state.id !== next.state.id) return next;
+  const first = next.history.find(e => e.type === 'user' && e.n !== undefined);
+  if (!first) return next;
+  const at = previous.history.findIndex(e => e.type === 'user' && e.n === first.n && e.at === first.at && e.text === first.text);
+  if (at <= 0) return next;
+  return { ...next, older: previous.older, history: previous.history.slice(0, at).concat(next.history) };
+}
 
 export const createSession = (connection: FreehandConnection, cwd: string | null) =>
   json<{ id: string }>(connection, '/api/sessions', cwd === null ? { no_project: true } : { cwd }, 20000);
@@ -222,10 +278,11 @@ export async function readUsage(connection: FreehandConnection, fresh = false): 
 }
 
 export async function streamEvents(connection: FreehandConnection, id: string, signal: AbortSignal,
-  onEvent: (event: FreehandEvent) => void): Promise<void> {
+  onEvent: (event: FreehandEvent) => void, after?: number): Promise<void> {
   const deadline = new AbortController();
   let timer = setTimeout(() => deadline.abort(), 8000);
-  const response = await request(connection, `${sessionRoute(id)}/events`,
+  const resume = Number.isSafeInteger(after) && after! >= 0 ? `?after=${after}` : '';
+  const response = await request(connection, `${sessionRoute(id)}/events${resume}`,
     AbortSignal.any([signal, deadline.signal]), undefined, 'text/event-stream').finally(() => clearTimeout(timer));
   if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
     await response.body?.cancel();

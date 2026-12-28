@@ -1,6 +1,7 @@
 import { compatibility, compatibilityPage, fetchAdvisories, parseAdvisories } from './compatibility';
 import { runtimeUpdates } from './runtime';
 import { localImagePath } from './local-image';
+import { materializePdfs } from './temp-pdf';
 import { tempImage } from './temp-image';
 import { setTimeout as delay } from 'node:timers/promises';
 import { posix } from 'node:path';
@@ -8,7 +9,7 @@ import * as vscode from 'vscode';
 import { codeFence, decodeText, MAX_IMAGE_BYTES, MAX_MESSAGE_WITH_FILES, MAX_TEXT_BYTES, messageWithFiles } from './attachments';
 import {
   answerQuestions, json, trashSession, newWorktree, branchSession, exportSession, tasks, archiveSessions, configureSession, createSession, findFiles, flagSession, FreehandConnection, FreehandError, interrupt,
-  parseSignInLink, readChanges, readCommands, readConversation, readFileInfo, readModels, readOverview, readReplyImage, readSessionImage, readTurnOutcome, readUsage, renameSession,
+  parseSignInLink, readChanges, readCommands, readConversation, readEarlier, retainEarlier, readFileInfo, readModels, readOverview, readReplyImage, readSessionImage, readTurnOutcome, readUsage, renameSession,
   rewindPreview, rewindSession, searchSessions, sendMessage, setFolderTrust, stopDaemon, streamEvents, undoLatest, withdraw,
 } from './freehand';
 import { diffHunks } from './changes';
@@ -348,6 +349,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
     }
 
+    let earlierJob: symbol | undefined;
     const pendingSummaries = new Set<string>();
     function loadFullSummary(event: FreehandEvent) {
       const active = connection;
@@ -374,6 +376,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     function stopWatching() {
       opening = undefined;
+      earlierJob = undefined;
       stream?.abort();
       stream = undefined;
       state.streaming = false;
@@ -394,11 +397,12 @@ export function activate(context: vscode.ExtensionContext) {
       if (modelChoices?.session !== id) modelChoices = undefined;
       const watcher = new AbortController();
       stream = watcher;
-      const conversation = await readConversation(active, id).then(data => recoverOutcome(active, data)).catch(error => {
+      const conversation = await readConversation(active, id, watcher.signal).then(data => recoverOutcome(active, data)).catch(error => {
+        if (watcher.signal.aborted) return;
         if (stream === watcher) stopWatching();
         throw error;
       });
-      if (watcher.signal.aborted) return;
+      if (!conversation || watcher.signal.aborted) return;
       if (conversation.state.id !== id) { stopWatching(); throw new Error('Freehand returned a different chat.'); }
       opening = undefined;
       setConversation(conversation);
@@ -412,11 +416,11 @@ export function activate(context: vscode.ExtensionContext) {
         const outcome = liveOutcome;
         try {
           const [updated, overview] = await Promise.all([
-            readConversation(active, id).then(data => recoverOutcome(active, data, outcome)),
+            readConversation(active, id, watcher.signal).then(data => recoverOutcome(active, data, outcome)),
             idleOverview(active).catch(() => undefined),
           ]);
           if (watcher.signal.aborted || position !== turnRevision) return;
-          setConversation(updated, observedModel);
+          setConversation(retainEarlier(updated, state.conversation), observedModel);
           observedModel = undefined;
           if (overview && overview !== shared.overview) broadcast({ overview });
         } catch (error) {
@@ -427,6 +431,10 @@ export function activate(context: vscode.ExtensionContext) {
       void streamEvents(active, id, watcher.signal, event => {
         if (watcher.signal.aborted) return;
         if (event.type === 'hello') {
+          // If the server's event ring expired it supplies a replacement snapshot.
+          if (event.state?.id === id && event.snapshot && Array.isArray(event.snapshot.history)) {
+            setConversation(retainEarlier({ ...event.snapshot, state: event.state }, state.conversation));
+          }
           publish({ streaming: true, status: '' });
           if (event.state) {
             updateConversation(event.state);
@@ -481,7 +489,7 @@ export function activate(context: vscode.ExtensionContext) {
         if (event.problem) publish({ status: event.problem, statusKind: 'warning' });
         post({ type: 'event', id, event });
         loadFullSummary(event);
-      }).then(() => {
+      }, conversation.state.busy ? conversation.seq : undefined).then(() => {
         if (!watcher.signal.aborted) throw new Error('Freehand closed the event stream.');
       }).catch(async error => {
         if (watcher.signal.aborted) return;
@@ -627,6 +635,27 @@ export function activate(context: vscode.ExtensionContext) {
         if (state.statusKind === 'warning' && state.status === request.status) publish({ status: '' });
         return;
       }
+      if (request.type === 'earlier') {
+        const active = connection, session = state.conversation, watcher = stream;
+        const revision = state.revision;
+        if (!active || !session?.older || revision !== request.revision || earlierJob) return;
+        const id = session.state.id, before = session.older;
+        const job = earlierJob = Symbol();
+        const currentPage = () => !disposed && active === connection && earlierJob === job && revision === state.revision
+          && state.conversation?.state.id === id && state.conversation.older === before;
+        try {
+          const page = await readEarlier(active, id, before, watcher?.signal);
+          if (!currentPage()) return;
+          // Merge into the latest state, not the pre-request busy/queue state.
+          const current = state.conversation!;
+          state.conversation = { ...current, older: page.older, history: page.history.concat(current.history) };
+          post({ type: 'earlier', id, revision, before, page });
+          for (const event of page.history) loadFullSummary(event);
+        } catch (error) {
+          if (currentPage()) { post({ type: 'earlier', id, revision, before }); report(error); }
+        } finally { if (earlierJob === job) earlierJob = undefined; }
+        return;
+      }
       if (request.type === 'replyImage') {
         const { id, seq, src } = request;
         const path = localImagePath(src);
@@ -721,7 +750,7 @@ export function activate(context: vscode.ExtensionContext) {
               images.push({ name, data: Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('base64') });
               continue;
             }
-            const text = !image && stats.size <= MAX_TEXT_BYTES ? decodeText(await vscode.workspace.fs.readFile(uri)) : undefined;
+            const text = !image && !/\.pdf$/i.test(name) && stats.size <= MAX_TEXT_BYTES ? decodeText(await vscode.workspace.fs.readFile(uri)) : undefined;
             files.push(text !== undefined ? { name, text } : { name, path: await toWslPath(wslSettings(), uri.fsPath) });
           } catch { failures.push(name); }
         }
@@ -940,9 +969,12 @@ export function activate(context: vscode.ExtensionContext) {
             await answerQuestions(active, session.id, request.id, request.answers);
           } else if (request.type === 'send') {
             if (!state.streaming || session.elsewhere || session.stopping) throw new Error('Wait until the session is ready.');
-            const text = messageWithFiles(request.text, request.files ?? []);
+            const settings = wslSettings();
+            await checkProject(settings, session.project ?? session.cwd);
+            if (manual && request.files?.some(file => 'pdf' in file)) throw new Error('Use the paperclip for PDFs with a manually connected server.');
+            const attachments = await materializePdfs(request.files ?? [], path => toWslPath(settings, path));
+            const text = messageWithFiles(request.text, attachments);
             if (text.length > MAX_MESSAGE_WITH_FILES) throw new Error('The message and attached text exceed 400,000 characters.');
-            await checkProject(wslSettings(), session.project ?? session.cwd);
             const current = state.conversation?.state;
             if (disposed || connection !== active || !state.streaming || current?.id !== session.id || current.elsewhere || current.stopping) throw new Error('Wait until the session is ready.');
             updateConversation({ busy: true });
@@ -1155,7 +1187,7 @@ export function activate(context: vscode.ExtensionContext) {
         const pane = panes.get(message.pane);
         if (!pane) return;
         // An event may arrive after a chat switch; never apply it to the new occupant.
-        if (['send', 'answer', 'stop', 'withdraw', 'changes', 'rewind', 'attachFiles', 'openSource'].includes(message.type)
+        if (['earlier', 'send', 'answer', 'stop', 'withdraw', 'changes', 'rewind', 'attachFiles', 'openSource'].includes(message.type)
             && (!('target' in message) || !pane.session || message.target !== pane.session)) {
           if (message.type === 'send') pane.post({ type: 'sendFailed' });
           return;

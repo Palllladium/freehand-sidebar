@@ -526,3 +526,76 @@ test('managed launch uses a release pin and never replaces an existing WSL wrapp
   assert.deepEqual(launchArgs({...wrapper,managed:true}).slice(4),[managedLaunch,wrapper.launcher,'start','$(literal)']);
   assert.deepEqual(launchArgs(wrapper).slice(4),[wrapper.launcher,'start','$(literal)','freehand']);
 });
+
+test('large active chats open from the recent slice, resume SSE and page back without fetching the full log',async t=>{
+  const {readConversation,readEarlier}=require('../out/freehand');
+  const routes=[];
+  const con=await serve(t,(req,res)=>{
+    routes.push(req.url);
+    if(req.url.endsWith('/events?after=114')) {
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      return res.end('data: {"type":"hello","resumed":true}\n\n');
+    }
+    if(req.url.endsWith('before=135%3A80794216')) return res.end(JSON.stringify({history:[{type:'user',n:134}],older:'134:78000000'}));
+    if(routes.length===1){res.writeHead(409);return res.end(JSON.stringify({code:'history_changed'}));}
+    res.end(JSON.stringify({state:{id:'big',busy:true},history:[{type:'user',n:135}],older:'135:80794216',seq:114,said:'Hello'}));
+  });
+  const chat=await readConversation(con,'big');
+  const events=[];
+  await streamEvents(con,'big',new AbortController().signal,e=>events.push(e),chat.seq);
+  assert.ok(events[0].resumed);
+  const prev=await readEarlier(con,'big',chat.older);
+  assert.equal(prev.history[0].n,134);
+  await assert.rejects(readEarlier(con,'big','135:4&x=y'),/Invalid history cursor/);
+  assert.deepEqual(routes,['/api/sessions/big?history=recent','/api/sessions/big?history=recent','/api/sessions/big/events?after=114','/api/sessions/big?history=recent&before=135%3A80794216']);
+});
+
+test('normal sessions keep their full outline and timeout errors do not claim the server is down',async t=>{
+  const {readConversation,json}=require('../out/freehand');
+  const con=await serve(t,(req,res)=>{
+    if (req.url==='/slow') return;
+    if (req.url==='/body') return res.write('{');
+    const recent=req.url.includes('recent');
+    res.end(JSON.stringify({state:{id:'normal'},older:recent?'10:1200000':null,history:recent?[]:[{type:'user',n:0}]}));
+  });
+  assert.equal((await readConversation(con,'normal')).history[0].n,0);
+  for(const path of ['/slow','/body']) await assert.rejects(json(con,path,undefined,50),e=>e.code==='timeout' && e.status===408 && !e.message.includes('localhost'));
+});
+
+test('snapshot refresh retains loaded pages only at matching turn boundaries',()=>{
+  const {retainEarlier}=require('../out/freehand');
+  const old={state:{id:'big'},history:[{type:'user',n:3},{type:'user',n:4,at:1,text:'A'}],older:'3:123'};
+  const fresh={state:old.state,history:[{type:'user',n:4,at:1,text:'A'},{type:'assistant',text:'final'}],older:'4:456'};
+  assert.deepEqual(retainEarlier(fresh,old).history,[old.history[0],...fresh.history]);
+  assert.equal(retainEarlier(fresh,old).older,old.older);
+  old.history[1].at=2;
+  assert.equal(retainEarlier(fresh,old),fresh);
+  assert.equal(isRequest({type:'earlier',revision:7}),true);
+  assert.equal(isRequest({type:'earlier',revision:'7'}),false);
+});
+
+test('dropped PDFs use local references or bounded PDF bytes, never inline text', async () => {
+  const { droppedReferences, MAX_PDF_BYTES } = require('../out/attachments');
+  const { materializePdfs } = require('../out/temp-pdf');
+  const path = require('node:path');
+  const fs = require('node:fs/promises');
+  const refs = droppedReferences('https://invalid.test/a.pdf','["file:///D:/papers/a.pdf"]');
+  assert.deepEqual(refs,[{name:'a.pdf',path:'/mnt/d/papers/a.pdf'}]);
+  const pdf = Uint8Array.from(Buffer.from('%PDF-1.4\n%%EOF')).buffer;
+  const send = files => isRequest({type:'send',text:'',files});
+  const item = {name:'../unsafe\\name.pdf', pdf};
+  assert.ok(send([item]));
+  assert.ok(!send([{...item,pdf:new ArrayBuffer(4)}]));
+  const large = new Uint8Array(MAX_PDF_BYTES); large.set(new Uint8Array(pdf));
+  assert.ok(!send([{...item,pdf:large.buffer},item]));
+  let created;
+  try {
+    const files = await materializePdfs([...refs,item], async file => {created=file;return '/mnt/d/Temp/example.pdf';});
+    assert.equal(path.dirname(created),path.resolve(require('node:os').tmpdir()));
+    assert.match(path.basename(created),/^freehand-[a-f0-9-]+-.*\.pdf$/);
+    assert.deepEqual(await fs.readFile(created),Buffer.from(pdf));
+    assert.equal(messageWithFiles('Read',files),'Read\n\n/mnt/d/papers/a.pdf\n\n/mnt/d/Temp/example.pdf');
+  } finally { if (created) await fs.unlink(created); }
+  await assert.rejects(materializePdfs([item], async file=>{created = file;throw new Error();}),/paperclip/);
+  await assert.rejects(fs.stat(created),{code:'ENOENT'});
+});

@@ -126,7 +126,7 @@ export function render(script: Uri, cspSource: string, sidebarVersion: string): 
       <button type="button" class="icon-button" id="question-close" aria-label="Close questions">${icon('close')}</button>
     </div>
     <div id="question-fields"></div>
-    <p class="usage-caption">Sending or skipping may resume the agent or start a new turn.</p>
+    <p class="usage-caption">Sending or skipping can resume work or start a new turn.</p>
     <div class="settings-actions">
       <button type="button" id="question-skip" class="secondary">Skip request</button>
       <button type="button" id="question-send" class="primary">Send answers</button>
@@ -227,7 +227,9 @@ export function render(script: Uri, cspSource: string, sidebarVersion: string): 
         <div id="queued" hidden></div>
         <div id="attachments" hidden></div>
         <div id="file-results" hidden></div>
-        <p id="composer-notice" class="usage-caption" role="status" hidden></p>
+        <div id="composer-notice" role="status" hidden><span></span>
+          <button type="button" class="icon-button" aria-label="Dismiss attachment notice">${icon('close')}</button>
+        </div>
         <textarea id="draft" aria-label="Message to Freehand" placeholder="Message Freehand" rows="2" maxlength="100000"></textarea>
         <div class="composer-actions">
           <div class="composer-options">

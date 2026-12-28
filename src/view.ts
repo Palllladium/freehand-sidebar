@@ -6,7 +6,7 @@ import { markdown } from './markdown';
 import { setupFind } from './find';
 import { setupSettings } from './settings-view';
 import { sourceReference } from './source-reference';
-import { droppedReferences, decodeText, MAX_IMAGE_BYTES, MAX_MESSAGE_CHARS, MAX_MESSAGE_WITH_FILES, MAX_TEXT_BYTES, messageWithFiles, quotePath } from './attachments';
+import { isPdf, MAX_PDF_BYTES, droppedReferences, decodeText, MAX_IMAGE_BYTES, MAX_MESSAGE_CHARS, MAX_MESSAGE_WITH_FILES, MAX_TEXT_BYTES, messageWithFiles, quotePath } from './attachments';
 import { turnNotice } from './turn-outcome';
 
 const palette = ['Amber', 'Mint', 'Blue', 'Rose', 'Lavender'];
@@ -26,7 +26,7 @@ markdown.validateLink = href => /^file:/i.test(href) ? !!sourceReference(href, t
 const drafts = new Map<string, string>(api.getState()?.drafts ?? []);
 const favorites = new Set(api.getState()?.favorites ?? []);
 const draftImages = new Map<string, FreehandImage[]>();
-const draftFiles = new Map<string, FreehandFile[]>();
+const draftFiles = new Map<string, DraftFile[]>();
 const expandedGroups = new Set(api.getState()?.expanded ?? []);
 const colors = new Map(api.getState()?.colors ?? []);
 const hiddenProjects = new Set(api.getState()?.hiddenProjects ?? []);
@@ -101,8 +101,8 @@ function mount(controls: PaneControls): ChatView {
   let modelLoading = false;
   let images: FreehandImage[] = [];
   let pendingImages: FreehandImage[] = [];
-  let files: FreehandFile[] = [];
-  let pendingFiles: FreehandFile[] = [];
+  let files: DraftFile[] = [];
+  let pendingFiles: DraftFile[] = [];
   let readingFiles = 0;
   let projectAnchor: HTMLElement = projectButton;
   let projectOptions: FreehandProjectChoice[] | undefined;
@@ -117,7 +117,8 @@ function mount(controls: PaneControls): ChatView {
   let searchResult: { query: string; results?: FreehandSession[]; error?: string } | undefined;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let filesTimer: ReturnType<typeof setTimeout> | undefined;
-  const turns = new Set<number>();
+  let turns = new Set<number>();
+  let renderTarget: HTMLElement | DocumentFragment = log;
   const collapsedActivity = new Set<string>();
   const copying = new Map<number, HTMLButtonElement>();
   const messageTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -1196,6 +1197,8 @@ function mount(controls: PaneControls): ChatView {
     const parts: string[] = [];
     if (session.busy) parts.push(session.stopping ? 'Stopping…' : 'Working…');
     else if (session.elsewhere) parts.push('Working in another Freehand window');
+    if (session.undo_off && !session.busy && !next.conversation?.history.at(-1)?.snapshot_warning) parts.push('File undo unavailable');
+    byId('session-meta').title = session.undo_off ?? '';
     byId('session-meta').textContent = parts.join(' · ');
     byId('session-meta').classList.toggle('working', Boolean(session.busy && !session.stopping));
     const used = session.context_tokens;
@@ -1240,7 +1243,7 @@ function mount(controls: PaneControls): ChatView {
       const conversation = next.conversation!;
       const history = conversation.history;
       const old = rendered?.state.id === session.id ? rendered.history : undefined;
-      const reuse = old && !session.busy && !session.elsewhere && old.length === history.length &&
+      const reuse = old && !conversation.older && !rendered?.older && !session.busy && !session.elsewhere && old.length === history.length &&
         old.every((event, i) => JSON.stringify(event) === JSON.stringify(history[i]));
       revision = next.revision;
       rendered = !session.busy && !session.elsewhere ? conversation : undefined;
@@ -1259,6 +1262,7 @@ function mount(controls: PaneControls): ChatView {
         }
         deferredMarkdown.clear();
         log.replaceChildren();
+        if (conversation.older) log.append(earlierButton());
         turns.clear();
         reply = undefined;
         live = undefined;
@@ -1272,6 +1276,7 @@ function mount(controls: PaneControls): ChatView {
         // scrolls changes the height of the very block they are reading.
         const reasoning = new Set<LiveBlock>();
         for (const event of history) renderEvent(event, false, reasoning);
+        if (session.busy && conversation.said) renderEvent({ type: 'text', text: conversation.said }, false);
         for (const block of reasoning) renderMarkdown(block.node, block.text);
         if (pictures.length) {
           const loading = new Set(imageJobs.values());
@@ -1304,6 +1309,48 @@ function mount(controls: PaneControls): ChatView {
     updateUndo();
   }
 
+  function earlierButton() {
+    const button = document.createElement('button');
+    button.className = 'secondary earlier-history';
+    button.textContent = 'Load earlier messages';
+    button.onclick = () => {
+      button.disabled = true;
+      button.textContent = 'Loading earlier messages…';
+      host.postMessage({ type: 'earlier', revision });
+    };
+    return button;
+  }
+
+  // Render only the preceding complete turns. Never replace the current DOM,
+  // streaming target, selection or Undo button while the agent is working.
+  function prependHistory(page: HistoryPage, button: HTMLButtonElement) {
+    const batch = document.createDocumentFragment();
+    const saved = { turns, live, reply, latestUndo, activityEntries, activityKey, userMessages, tool };
+    try {
+      renderTarget = batch;
+      turns = new Set();
+      live = reply = latestUndo = activityEntries = tool = undefined;
+      activityKey = 'earlier';
+      userMessages = 0;
+      const reasoning = new Set<LiveBlock>();
+      for (const event of page.history) renderEvent(event, false, reasoning);
+      for (const block of reasoning) renderMarkdown(block.node, block.text);
+      batch.querySelectorAll<HTMLButtonElement>('.diff-undo').forEach(item => { item.hidden = true; });
+    } finally {
+      renderTarget = log;
+      ({ turns, live, reply, latestUndo, activityEntries, activityKey, userMessages, tool } = saved);
+    }
+    const anchor = button.nextElementSibling;
+    const y = anchor?.getBoundingClientRect().top;
+    const count = batch.childElementCount;
+    button.after(batch);
+    if (!page.older) button.remove();
+    if (paused && beforePause) beforePause.index += count - (page.older ? 0 : 1);
+    else if (anchor && y !== undefined && !following) main.scrollTop += anchor.getBoundingClientRect().top - y;
+    outline.changed();
+    scheduleLayout();
+  }
+
   function appendActivity(entry: HTMLElement) {
     if (!activityEntries) {
       const key = activityKey;
@@ -1322,12 +1369,12 @@ function mount(controls: PaneControls): ChatView {
         for (const item of entries) item.hidden = collapsed;
         updateLatest();
       });
-      log.append(toggle);
+      renderTarget.append(toggle);
       activityEntries = entries;
     }
     activityEntries.push(entry);
     entry.hidden = collapsedActivity.has(activityKey);
-    log.append(entry);
+    renderTarget.append(entry);
   }
 
   function lineCounts(added: number, deleted: number) {
@@ -1341,7 +1388,8 @@ function mount(controls: PaneControls): ChatView {
   function updateUndo() {
     const session = state?.conversation?.state;
     if (!latestUndo || !session) return;
-    latestUndo.disabled = Boolean(state?.working || session.busy || session.elsewhere);
+    latestUndo.disabled = Boolean(state?.working || session.busy || session.elsewhere || session.undo_off);
+    latestUndo.title = session.undo_off || 'Undo file changes';
   }
 
   function renderChanges(event: FreehandEvent, existing?: HTMLElement) {
@@ -1377,7 +1425,7 @@ function mount(controls: PaneControls): ChatView {
     }
     header.append(undo);
     card.append(header);
-    if (!existing) log.append(card);
+    if (!existing) renderTarget.append(card);
     if (!files.length) {
       totals.textContent = 'Checkpoint changes';
       return;
@@ -1564,13 +1612,13 @@ function mount(controls: PaneControls): ChatView {
           user.append(pictures);
         }
         if (event.at && Number.isFinite(event.at)) user.dataset.time = messageTime.format(event.at * 1000);
-        log.append(user);
+        renderTarget.append(user);
         if (reply && event.n !== undefined) {
           const heading = node('div', '', 'turn-heading');
           reply.header = node('small');
           reply.model = node('small', streaming ? state?.conversation?.state.model : undefined);
           heading.append(templateIcon('brand-icon'), node('strong', 'Freehand'), reply.model, reply.header);
-          log.append(heading);
+          renderTarget.append(heading);
           if (streaming) showElapsed();
         }
         outline.changed();
@@ -1585,7 +1633,7 @@ function mount(controls: PaneControls): ChatView {
         if (live && target === live.node) dirtyBlocks.delete(live);
         renderMarkdown(target, text);
         if (!streaming) answerActions(target, text, event.at, event.replyModel);
-        if (!target.isConnected) log.append(target);
+        if (!target.isConnected) renderTarget.append(target);
         live = undefined;
         break;
       }
@@ -1601,7 +1649,7 @@ function mount(controls: PaneControls): ChatView {
             const entry = node('div', undefined, 'trace reasoning-entry');
             entry.append(templateIcon('note-icon'), content);
             appendActivity(entry);
-          } else log.append(content);
+          } else renderTarget.append(content);
           live = { type, node: content, text: '', painted: 0 };
         }
         const separate = type === 'reasoning' && live.text && (live.boundary || !streaming);
@@ -1676,17 +1724,28 @@ function mount(controls: PaneControls): ChatView {
       case 'idle':
         live = undefined;
         if (event.type === 'turn_end') {
-          const message = turnNotice(event);
+          const message = turnNotice({ ...event, snapshot_warning: null });
           if (message) {
             const notice = node('p', message, event.status === 'interrupted' ? 'notice' : 'notice turn-error');
             notice.setAttribute('role', 'status');
-            log.append(notice);
+            renderTarget.append(notice);
+          }
+          const warning = typeof event.snapshot_warning === 'string' && event.snapshot_warning.trim();
+          if (warning) {
+            // File snapshot failures don't invalidate the model's answer.
+            const note = node('div', '', 'notice undo-warning');
+            note.setAttribute('role', 'status');
+            note.title = warning;
+            const label = /^File snapshot timed out\./i.test(warning)
+              ? 'No file undo for this turn · Snapshot timed out' : warning;
+            note.append(templateIcon('rewind-icon'), node('span', label));
+            renderTarget.append(note);
           }
         }
         break;
       case 'interrupt':
         live = undefined;
-        log.append(node('p', 'Stopped', 'notice'));
+        renderTarget.append(node('p', 'Stopped', 'notice'));
         break;
     }
   }
@@ -1792,8 +1851,9 @@ function mount(controls: PaneControls): ChatView {
   function setComposerNotice(message: string) {
     const notice = byId('composer-notice');
     notice.hidden = !message;
-    notice.textContent = message;
+    notice.querySelector('span')!.textContent = message;
   }
+  byId('composer-notice').querySelector('button')!.onclick = () => setComposerNotice('');
 
   function previewImage(item: FreehandImage) {
     const dialog = byId<HTMLDialogElement>('image-preview');
@@ -1835,7 +1895,10 @@ function mount(controls: PaneControls): ChatView {
       remove.title = `Remove ${item.name}`;
       remove.setAttribute('aria-label', remove.title);
       remove.append(templateIcon('close-icon'));
-      if ('path' in item) chip.title = `Local file reference: ${item.path}`;
+      if ('pdf' in item) {
+        chip.title = 'On send, save a copy in Windows Temp and share its WSL path.';
+        chip.querySelector('.file-label')!.append(node('small', 'Temp copy'));
+      } else if ('path' in item) chip.title = `Local file reference: ${item.path}`;
       else if ('text' in item) chip.title = `Text contents: ${item.name}`;
       remove.onclick = () => {
         images = images.filter(image => image !== item);
@@ -1863,29 +1926,65 @@ function mount(controls: PaneControls): ChatView {
     delete questionDialog.dataset.request;
   }
   function answerValues() {
-    return [...questionFields.querySelectorAll('textarea')].map(input => input.value.trim());
+    return [...questionFields.querySelectorAll('textarea')].map(input => input.hidden
+      ? input.parentElement!.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.value ?? '' : input.value.trim());
   }
   function validateAnswers() { answer.disabled = skip.disabled || !answerValues().every(Boolean); }
+
+  // Keep the text of consent prompts literal. Only style inline code and bold;
+  // never turn a question into executable markup, links or remote images.
+  function questionText(title: string, index: number) {
+    const label = node('div', '', 'question-title');
+    label.id = `question-${index}`;
+    for (const part of title.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g)) {
+      if (/^`[^`]+`$/.test(part)) label.append(node('code', part.slice(1,-1)));
+      else if (/^\*\*[^*]+\*\*$/.test(part)) label.append(node('strong', part.slice(2,-2)));
+      else label.append(part);
+    }
+    return label;
+  }
   function showQuestions(request: NonNullable<FreehandSessionState['questions']>[number]) {
     if (questionDialog.dataset.request !== request.id) {
       questionDialog.dataset.request = request.id;
       questionFields.replaceChildren();
-      for (const question of request.questions) {
-        const field = node('div');
-        const label = node('label', question.title);
+      for (const [index, question] of request.questions.entries()) {
+        const field = node('div', '', 'question-group');
+        const label = questionText(question.title, index);
+        field.setAttribute('role','group');
+        field.setAttribute('aria-labelledby', label.id);
+        const heading = node('div', '', 'question-heading');
+        if (request.questions.length > 1) heading.append(node('span', String(index + 1), 'question-number'));
+        heading.append(label);
+        field.append(heading);
         const input = document.createElement('textarea');
         input.rows = 2;
         input.maxLength = 10000;
         input.placeholder = 'Your answer';
-        label.append(input);
-        field.append(label);
-        for (const option of question.options ?? []) {
-          const choice = node('button', option, 'secondary');
-          choice.onclick = () => { input.value = option; input.focus(); validateAnswers(); };
-          field.append(choice);
+        input.setAttribute('aria-labelledby', label.id);
+        const options = question.options ?? [];
+        input.hidden = !!options.length;
+        if (options.length) {
+          for (const option of [...options, null]) {
+            const choice = document.createElement('button');
+            choice.className = 'question-option';
+            choice.type = 'button';
+            choice.value = option ?? '';
+            choice.textContent = option ?? 'Write your own answer';
+            choice.setAttribute('aria-pressed', 'false');
+            choice.onclick = () => {
+              const selected = choice.getAttribute('aria-pressed') !== 'true';
+              for (const item of field.querySelectorAll('button')) item.setAttribute('aria-pressed', String(selected && item === choice));
+              input.hidden = !selected || option !== null;
+              if (!input.hidden) input.focus();
+              validateAnswers();
+            };
+            field.append(choice);
+          }
         }
+        field.append(input);
         questionFields.append(field);
       }
+      questionFields.scrollTop = 0;
     }
     questionFields.oninput = validateAnswers;
     validateAnswers();
@@ -1908,8 +2007,11 @@ function mount(controls: PaneControls): ChatView {
       chip.type = 'button';
       chip.className = 'question-chip secondary';
       chip.disabled = blocked;
-      chip.textContent = (request.wait ? 'Waiting for you · ' : 'Question · ') + request.questions[0].title;
-      chip.title = chip.textContent;
+      const count = request.questions.length;
+      const summary = count === 1 ? '1 question' : `${count} questions`;
+      const prefix = requests.length > 1 ? `${requests.indexOf(request) + 1}. ` : '';
+      chip.textContent = prefix + (request.wait ? `Waiting for you · ${summary}` : `Answer ${summary}`);
+      chip.title = request.questions.map(q => q.title).join('\n');
       chip.onclick = () => showQuestions(request);
       list.append(chip);
     }
@@ -1941,7 +2043,7 @@ function mount(controls: PaneControls): ChatView {
     }
   }
 
-  function addAttachments(id: string, addedImages: FreehandImage[], addedFiles: FreehandFile[]) {
+  function addAttachments(id: string, addedImages: FreehandImage[], addedFiles: DraftFile[]) {
     const active = id === sessionId;
     const prevFiles = active ? files : draftFiles.get(id) ?? [];
     const imageCount = (active ? images : draftImages.get(id) ?? []).length;
@@ -1954,20 +2056,34 @@ function mount(controls: PaneControls): ChatView {
     }
   }
 
-  async function attachDroppedFiles(picked: File[]) {
+  async function attachDroppedFiles(picked: File[], refs: FreehandFile[] = []) {
     const id = sessionId;
     if (!id || !picked.length) return;
     setComposerNotice('');
     const addedImages: FreehandImage[] = [];
-    const addedFiles: FreehandFile[] = [];
-    const unsupported: string[] = [];
+    const addedFiles: DraftFile[] = [];
+    let unsupported = 0;
+    let tooLarge = false;
+    let pdfBytes = files.reduce((n, item) => n + ('pdf' in item ? item.pdf.byteLength : 0), 0);
     readingFiles++;
     updateSend();
     try {
       for (const file of picked.slice(0, 28)) {
         const name = file.name.slice(0, 255);
         try {
-          if (/^image\/(?:png|jpeg|gif|webp)$/.test(file.type) && file.size <= MAX_IMAGE_BYTES) {
+          const matches = refs.filter(ref => ref.name === file.name);
+          const ref = matches.length === 1 ? matches[0] : undefined;
+          if (file.type === 'application/pdf' || /\.pdf$/i.test(name)) {
+            if (ref) { addedFiles.push(ref); continue; }
+            // Chromium can expose only a File (Explorer drops). A PDF must
+            // never go through the UTF-8 decoder, even for small ASCII PDFs.
+            if (file.size + pdfBytes > MAX_PDF_BYTES) { tooLarge = true; continue; }
+            if (state?.environment !== 'WSL') { unsupported++; continue; }
+            const pdf = await file.arrayBuffer();
+            if (!isPdf(pdf)) { unsupported++; continue; }
+            pdfBytes += pdf.byteLength;
+            addedFiles.push({ name, pdf });
+          } else if (/^image\/(?:png|jpeg|gif|webp)$/.test(file.type) && file.size <= MAX_IMAGE_BYTES) {
             const data = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader();
               reader.onload = () => resolve(String(reader.result).split(',')[1]);
@@ -1978,13 +2094,16 @@ function mount(controls: PaneControls): ChatView {
           } else {
             const text = !file.type.startsWith('image/') && file.size <= MAX_TEXT_BYTES
               ? decodeText(new Uint8Array(await file.arrayBuffer())) : undefined;
-            if (text === undefined) unsupported.push(name);
-            else addedFiles.push({ name, text });
+            if (text !== undefined) addedFiles.push({ name, text });
+            else if (ref) addedFiles.push(ref);
+            else unsupported++;
           }
-        } catch { unsupported.push(name); }
+        } catch { unsupported++; }
       }
       if (addedImages.length || addedFiles.length) addAttachments(id, addedImages, addedFiles);
-      if (unsupported.length && sessionId === id) setComposerNotice(`Use the paperclip to attach a local reference for ${unsupported.join(', ')}.`);
+      if (sessionId === id && (unsupported || tooLarge)) setComposerNotice(tooLarge
+        ? 'PDF copies exceed 24 MiB. Use the paperclip to attach by path.'
+        : 'Some files could not be added. Attach them by path with the paperclip.');
     } finally { readingFiles--; updateSend(); }
   }
 
@@ -2099,11 +2218,11 @@ function mount(controls: PaneControls): ChatView {
     const transfer = claimDrop(event);
     clearDrop();
     if (!transfer || !sessionId) return;
+    const refs = droppedReferences(transfer.getData('text/uri-list'), transfer.getData('resourceurls'));
     if (transfer.files.length) {
-      void attachDroppedFiles(Array.from(transfer.files));
+      void attachDroppedFiles(Array.from(transfer.files), refs);
       return;
     }
-    const refs = droppedReferences(transfer.getData('text/uri-list'), transfer.getData('resourceurls'));
     if (refs.length) {
       setComposerNotice('');
       addAttachments(sessionId, [], refs);
@@ -2153,7 +2272,10 @@ function mount(controls: PaneControls): ChatView {
     if (send.disabled) return;
     if (images.length > 8) { setComposerNotice('Remove images until at most eight remain.'); return; }
     if (draft.value.length > MAX_MESSAGE_CHARS) { setComposerNotice('Reduce the message to 100,000 characters.'); return; }
-    if (messageWithFiles(draft.value, files).length > MAX_MESSAGE_WITH_FILES) {
+    if (files.reduce((n, file) => n + ('pdf' in file ? file.pdf.byteLength : 0), 0) > MAX_PDF_BYTES) {
+      setComposerNotice('PDF copies exceed 24 MiB. Use the paperclip to attach by path.'); return;
+    }
+    if (messageWithFiles(draft.value, files.filter((f): f is FreehandFile => !('pdf' in f))).length > MAX_MESSAGE_WITH_FILES) {
       setComposerNotice('Remove some text attachments to stay within the message limit.'); return;
     }
     const action = mode === 'steer' ? composerActions().find(item => `/${item.name}` === draft.value.toLowerCase()) : undefined;
@@ -2190,6 +2312,18 @@ function mount(controls: PaneControls): ChatView {
       } else pendingEvents.push(next);
       return;
     }
+    if (data.type === 'earlier' && data.id === sessionId && data.revision === state?.revision
+        && state?.conversation?.older === data.before) {
+      const button = log.querySelector<HTMLButtonElement>('.earlier-history');
+      if (button) { button.disabled = false; button.textContent = 'Load earlier messages'; }
+      if (data.page && state?.conversation) {
+        const page: HistoryPage = data.page;
+        state.conversation.older = page.older;
+        state.conversation.history = page.history.concat(state.conversation.history);
+        if (button && !pendingHistory) prependHistory(page, button);
+      }
+      return;
+    }
     if (data.type === 'replyImage') {
       const item = imageJobs.get(data.seq);
       imageJobs.delete(data.seq);
@@ -2201,7 +2335,7 @@ function mount(controls: PaneControls): ChatView {
     if (data.type === 'state') renderState(data.state);
     if (data.type === 'patch') {
       const patch = data.patch;
-      if (patch.conversation && state?.conversation) patch.conversation.history = state.conversation.history;
+      if (patch.conversation && state?.conversation) patch.conversation = { ...state.conversation, ...patch.conversation };
       renderState({ revision: 0, ...state, ...patch });
     }
     if (data.type === 'modelsChanged') {
@@ -2295,6 +2429,7 @@ function mount(controls: PaneControls): ChatView {
     if (data.type === 'sent' || data.type === 'sendFailed') {
       byId<HTMLButtonElement>('pane-close').disabled = Boolean(state?.working);
       if (data.type === 'sent') {
+        setComposerNotice('');
         if (draft.value.trim() === data.text) draft.value = '';
         images = images.filter(image => !pendingImages.includes(image));
         files = files.filter(file => !pendingFiles.includes(file));

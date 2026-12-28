@@ -19,11 +19,13 @@ When auto-connecting to the same WSL workspace, VS Code restores the open chats 
 
 In Sessions, use **Project options** (sliders next to the pin) beside a folder to choose a color or return to **Auto** (based on its path). **Hide from projects** removes it from the list and recent suggestions, not from disk. Find its chats by searching or use **Hidden projects → Restore**. Pins and color choices survive hiding.
 
+Drop a PDF to add a local reference. If Windows supplies only bytes, **Temp copy** means the default WSL connection will save a copy in Windows Temp when you send, then share its WSL path. The limit for copies is 24 MiB combined. Use the paperclip for larger documents or to reference the original instead. File access depends on agent tools. Keep the copy until the agent finishes; Windows may clean it up later.
+
 Click an image name to preview it. In a draft, **×** removes only that attachment.
 
 ## Agent questions
 
-Freehand 0.2.0 can ask one or more questions. Select **Waiting for you** (paused) or **Question** (non-blocking) above the draft, pick suggestions or type answers, then send. **Skip request** explicitly declines the entire request. Both answering and skipping can resume work or start a new turn. Closing the dialog does neither. Unsubmitted answers are not persisted across chat changes or reloads.
+Freehand 0.2.0 can ask one or more questions. Select **Waiting for you** (paused) or **Answer …** (non-blocking) above the draft, pick suggestions or type answers, then send. **Skip request** explicitly declines the entire request. Both answering and skipping can resume work or start a new turn. Closing the dialog does neither. Unsubmitted answers are not persisted across chat changes or reloads.
 
 ## Models
 

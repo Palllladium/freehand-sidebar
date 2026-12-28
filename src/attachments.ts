@@ -1,3 +1,9 @@
+export const MAX_PDF_BYTES = 24 * 1024 * 1024;
+export function isPdf(data: unknown): data is ArrayBuffer {
+  return data instanceof ArrayBuffer && data.byteLength >= 5 && data.byteLength <= MAX_PDF_BYTES
+    && new Uint8Array(data, 0, 5).every((byte, i) => byte === '%PDF-'.charCodeAt(i));
+}
+
 export const MAX_IMAGE_BYTES = 4_000_000;
 export const MAX_TEXT_BYTES = 200_000;
 export const MAX_MESSAGE_CHARS = 100_000;
@@ -37,11 +43,13 @@ export function messageWithFiles(text: string, files: FreehandFile[]) {
 export function droppedReferences(uriList: string, resourceUrls: string): FreehandFile[] {
   const result: FreehandFile[] = [];
   if (uriList.length + resourceUrls.length > 200_000) return result;
-  let urls: unknown = uriList.split(/\r?\n/);
-  if (!uriList && resourceUrls) {
-    try { urls = JSON.parse(resourceUrls); } catch { return result; }
+  const urls: unknown[] = uriList.split(/\r?\n/);
+  if (resourceUrls) {
+    try {
+      const resources = JSON.parse(resourceUrls);
+      if (Array.isArray(resources)) for (const resource of resources) urls.push(resource);
+    } catch { /* The URI list may still contain valid paths. */ }
   }
-  if (!Array.isArray(urls)) return result;
   const seen = new Set<string>();
   for (const raw of urls) {
     if (typeof raw !== 'string' || !/^file:\/\/\//i.test(raw)) continue;

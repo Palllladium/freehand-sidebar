@@ -37,11 +37,13 @@ interface FreehandSessionState {
   pinned?: boolean;
   context_tokens?: number;
   context_window?: number;
+  undo_off?: string | null;
   questions?: { id: string; wait: boolean; questions: { title: string; options?: string[] }[] }[];
   queued_messages?: { id: string; text: string; mode: 'steer' | 'queue'; images?: { name: string; picture: string }[] }[];
 }
 
 interface FreehandEvent {
+  snapshot?: HistoryPage & { said?: string; seq?: number };
   type: string;
   text?: string;
   at?: number;
@@ -71,6 +73,7 @@ interface FreehandEvent {
 }
 
 interface FreehandImage { name: string; data: string; }
+type DraftFile = FreehandFile | { name: string; pdf: ArrayBuffer };
 type FreehandFile = { name: string; text: string } | { name: string; path: string };
 interface FreehandProjectChoice { id: string; label: string; detail: string; path?: string; current?: boolean; }
 interface FreehandCommand { name: string; description: string; }
@@ -78,9 +81,14 @@ interface FreehandModels { models: string[]; efforts: Record<string, string[]>; 
 interface FreehandChange { path: string; status: string; added: number; deleted: number; binary?: boolean; conflict?: boolean; }
 interface FreehandChanges { files: FreehandChange[]; patch: string; off?: string; cut?: boolean; commit?: string; }
 
-interface FreehandConversation {
-  state: FreehandSessionState;
+interface HistoryPage {
   history: FreehandEvent[];
+  older?: string | null;
+}
+interface FreehandConversation extends HistoryPage {
+  state: FreehandSessionState;
+  seq?: number;
+  said?: string;
 }
 
 interface FreehandUsage {
@@ -145,10 +153,11 @@ type FreehandRequest = { type: 'runtimeSettings' | 'runtimeIssue' | 'ready' | 'r
   | { type: 'worktree'; id: string }
   | { type: 'runScript'; id: string; index: number }
   | { type: 'task'; id: string }
+  | { type: 'earlier'; revision: number }
   | { type: 'replyImage'; id: string; seq: number; src: string }
   | { type: 'preview'; id: string; picture: string }
   | { type: 'open'; id: string }
-  | { type: 'send'; text: string; mode?: 'steer' | 'queue'; images?: FreehandImage[]; files?: FreehandFile[] }
+  | { type: 'send'; text: string; mode?: 'steer' | 'queue'; images?: FreehandImage[]; files?: DraftFile[] }
   | { type: 'search'; query: string }
   | { type: 'archive'; id: string; archived: boolean }
   | { type: 'pin'; id: string; pinned: boolean }

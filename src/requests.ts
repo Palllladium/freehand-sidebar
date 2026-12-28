@@ -1,6 +1,6 @@
 import { localImagePath } from './local-image';
 import { validLimit } from './choices';
-import { MAX_MESSAGE_CHARS, MAX_TEXT_BYTES } from './attachments';
+import { isPdf, MAX_PDF_BYTES, MAX_MESSAGE_CHARS, MAX_TEXT_BYTES } from './attachments';
 
 // Every webview->host message passes through here before handling. The webview is
 // untrusted input, so each accepted shape and every bound is validated explicitly.
@@ -23,6 +23,7 @@ export function isRequest(message: unknown): message is FreehandRequest {
     case 'usage': return !('fresh' in message) || typeof message.fresh === 'boolean';
     case 'copyCode': return 'id' in message && typeof message.id === 'number' && Number.isSafeInteger(message.id)
       && 'text' in message && typeof message.text === 'string' && message.text.length <= 1_000_000;
+    case 'earlier': return 'revision' in message && Number.isSafeInteger(message.revision);
     case 'replyImage': return 'seq' in message && Number.isSafeInteger(message.seq)
       && 'id' in message && typeof message.id === 'string' && /^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(message.id)
       && 'src' in message && typeof message.src === 'string' && message.src.length <= 12288 && !!localImagePath(message.src);
@@ -105,8 +106,10 @@ function validImages(value: unknown): boolean {
 }
 
 function validFiles(value: unknown): boolean {
+  let bytes = 0;
   return Array.isArray(value) && value.length <= 20 && value.every(file => file && typeof file.name === 'string'
-    && file.name.length <= 255 && ('path' in file
+    && file.name.length <= 255 && ('pdf' in file ? isPdf(file.pdf) && (bytes += file.pdf.byteLength) <= MAX_PDF_BYTES
+      : 'path' in file
       ? typeof file.path === 'string' && file.path.startsWith('/') && file.path.length <= 4096 && !/[\x00-\x1f]/.test(file.path)
       : typeof file.text === 'string' && file.text.length <= MAX_TEXT_BYTES));
 }

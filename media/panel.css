@@ -226,6 +226,7 @@ main { flex: 1; min-height: 0; min-width: 0; width: 100%; overflow: auto; oversc
 .inline-image { display: block; margin: 10px 0; color: var(--muted); }
 .zoom-image { padding: 0; background: transparent; cursor: zoom-in; border-radius: 9px; max-width: 100%; }
 .zoom-image img { display: block; max-width: 100%; max-height: 65vh; border-radius: inherit; }
+#log .earlier-history { display: block; margin: 4px auto 16px; }
 #log { min-width: 0; font-size: max(14px, var(--vscode-font-size) + 1px); }
 .message { line-height: 1.55; margin: 0 0 15px; min-width: 0; }
 .user { width: fit-content; max-width: 94%; margin-left: auto; padding: 9px 13px; border: 1px solid var(--line); border-radius: 15px; background: var(--raised); white-space: pre-wrap; }
@@ -308,6 +309,8 @@ blockquote { padding-left: 10px; margin-left: 0; border-left: 2px solid var(--vs
 .reasoning-copy > * + * { margin-top: 3px; }
 .reasoning-copy :is(strong, b, h1, h2, h3, h4, h5, h6, .code-bar) { font: inherit; }
 .notice { margin: 8px 0; color: var(--muted); }
+.undo-warning { display: flex; align-items: flex-start; gap: 7px; padding: 6px 0; font-size: 12px; line-height: 1.45; }
+.undo-warning .icon { width: 14px; height: 14px; color: var(--accent); margin-top: 2px; }
 .turn-error { border-left: 2px solid var(--vscode-errorForeground, var(--line)); padding: 4px 8px; color: var(--vscode-errorForeground, var(--vscode-foreground)); }
 
 .bottom { position: relative; flex: none; width: 100%; }
@@ -385,15 +388,32 @@ textarea:focus-visible { outline: none; }
 #file-results .suggested { background: var(--vscode-list-inactiveSelectionBackground, var(--raised)); }
 .choice small { display: block; color: var(--muted); }
 #queued .question-chip { display: block; max-width: 100%; color: var(--accent); overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
-#question-dialog { width: min(432px, calc(100% - 16px)); max-height: calc(100dvh - 16px); overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 14px; color: inherit; background: var(--panel); }
+#question-dialog { width: min(492px, calc(100% - 16px)); max-height: min(820px, 100dvh - 16px); overflow: auto; padding: 0; border: 1px solid var(--line); border-radius: 14px; color: inherit; background: var(--panel); }
+#question-dialog[open] { display: flex; flex-direction: column; }
 #question-dialog::backdrop { background: #0005; }
-#question-dialog .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-#question-fields { display: grid; gap: 16px; margin-block: 16px; overflow-wrap: anywhere; }
-#question-fields > div { min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
-#question-fields label { width: 100%; }
-#question-fields textarea { margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); padding: 8px; }
+#question-dialog .popover-title { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+#question-dialog .popover-title h2 { font-size: 16px; font-weight: 600; }
+#question-dialog .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px 14px; }
+#question-dialog .settings-actions button { min-height: 30px; border-radius: 6px; font-size: 12px; font-weight: 500; }
+#question-dialog .usage-caption { border-top: 1px solid var(--line); padding: 10px 16px 0; margin: 0; }
+#question-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; overflow-y: auto; min-height: min(100px, 32vh); padding: 16px; overflow-wrap: anywhere; overscroll-behavior: contain; }
+.question-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.question-group + .question-group { padding-top: 16px; border-top: 1px solid var(--line); }
+.question-heading { display: flex; gap: 9px; margin-bottom: 4px; align-items: flex-start; }
+.question-number { flex: none; line-height: 20px; width: 20px; border-radius: 6px; text-align: center; font-size: 12px; font-weight: 600; background: var(--selected); color: var(--accent); }
+.question-title { min-width: 0; white-space: pre-wrap; font-size: 13px; font-weight: 400; line-height: 1.55; user-select: text; }
+.question-title code { font-size: 12px; padding: 1px 3px; border-radius: 4px; background: var(--raised); white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-option { display: flex; width: 100%; align-items: baseline; gap: 9px; min-height: 32px; border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; font-weight: 400; line-height: 1.4; background: var(--raised); }
+.question-option::before { content: ''; align-self: flex-start; flex: none; margin-top: 3px; width: 12px; height: 12px; border: 1px solid var(--muted); border-radius: 50%; box-sizing: border-box; }
+.question-option:hover { border-color: var(--muted); }
+.question-option[aria-pressed=true] { border-color: var(--accent); background: var(--selected); }
+.question-option[aria-pressed=true]::before { border: 4px solid var(--accent); }
+.question-option[value=""]:not([aria-pressed=true]) { color: var(--muted); background: transparent; border-color: transparent; }
+#question-fields textarea { min-height: 52px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); padding: 8px 10px; }
 #question-fields textarea:focus { border-color: var(--accent); }
-#question-fields button { text-align: left; white-space: normal; font-size: 12px; }
+#composer-notice { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; margin: 10px 10px 4px; border-radius: 7px; background: var(--raised); border-left: 2px solid var(--accent); font-size: 12px; }
+#composer-notice span { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: 5.8em; overflow-y: auto; }
+#composer-notice button { width: 24px; min-height: 24px; }
 #queued, #file-results { display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 7px 0; }
 #file-results { display: grid; max-height: 140px; overflow: auto; }
 #attachments, .message-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -411,6 +431,7 @@ textarea:focus-visible { outline: none; }
 }
 .file-label span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-label .icon { width: 14px; height: 14px; color: var(--blue); }
+#attachments .file-label small { font-size: 11px; color: var(--muted); white-space: nowrap; flex: none; }
 #attachments .file-label { padding-right: 3px; }
 .file-remove { flex: none; width: 26px; padding: 0; justify-content: center; color: var(--muted); }
 .file-remove .icon { width: 14px; height: 14px; }

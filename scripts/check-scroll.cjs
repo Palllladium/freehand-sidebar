@@ -9,7 +9,7 @@ async function main() {
     await page.addInitScript(() => {
       globalThis.opens = [];
       globalThis.acquireVsCodeApi = () => ({
-        postMessage(msg) { if (msg.type === 'open') globalThis.opens.push(msg.id); },
+        postMessage(msg) { if (msg.type === 'earlier') globalThis.earlier=msg; if (msg.type === 'open') globalThis.opens.push(msg.id); },
         getState(){}, setState(value){ globalThis.saved = value; },
       });
     });
@@ -288,6 +288,40 @@ async function main() {
     });
     console.log('Long reasoning: fast upward jumps and snapshot refresh', thoughts);
     assert.ok(thoughts.ready && thoughts.count===250 && thoughts.heightChange===0 && thoughts.shift<2 && thoughts.drift<2);
+    const paging = await page.evaluate(async () => {
+      const root = globalThis.document.querySelector('.chat-pane').shadowRoot;
+      const emit = data => globalThis.dispatchEvent(new globalThis.MessageEvent('message',{data}));
+      const frame = () => new Promise(resolve => globalThis.requestAnimationFrame(resolve));
+      const session = {id:'paged',busy:true,title:'Huge',model:'test'};
+      const history = [{type:'user',n:135,text:'Latest turn'}, {type:'thought',text:'Detailed reasoning\n\n'.repeat(90)}];
+      emit({type:'state',state:{revision:80,connected:true,streaming:true,working:false,
+        conversation:{state:session,older:'135:80794216',history,said:'Already printed'}}});
+      await frame(); await frame();
+      emit({type:'patch',patch:{conversation:{state:session}}});
+      const main=root.querySelector('main');
+      const log=root.querySelector('#log');
+      const anchor=log.querySelector('.user');
+      const tail=log.lastElementChild;
+      main.scrollTop=0; await frame();await frame();
+      const y=anchor.getBoundingClientRect().top;
+      const button=log.querySelector('.earlier-history');
+      button.click();
+      const req=globalThis.earlier;
+      const response={type:'earlier',id:session.id,revision:80,before:'135:80794216',page:{older:'134:69782112',history:[
+        {type:'user',n:134,text:'Old turn'}, {type:'thought',text:'Old reasoning\n\n'.repeat(80)},
+        {type:'changes',commit:'deadbeef',files:[]}, {type:'assistant',text:'**Old** answer'}]}};
+      emit({...response,revision:79});emit({...response,id:'wrong'});
+      const ignored=log.querySelectorAll('.user').length===1 && button.disabled;
+      emit(response);emit(response);
+      emit({type:'event',id:session.id,event:{type:'text',delta:' and continued'}});
+      await new Promise(resolve=>setTimeout(resolve,450));
+      return {target:req?.target,revision:req?.revision,ignored,enabled:!button.disabled,users:log.querySelectorAll('.user').length,
+        staleUndo:log.querySelector('.diff-undo')?.hidden,live:tail===log.lastElementChild && tail.textContent.includes('Already printed and continued'),
+        drift:Math.abs(anchor.getBoundingClientRect().top-y)};
+    });
+    console.log('Paged history with live stream',paging);
+    assert.deepEqual({...paging,drift:0},{target:'paged',revision:80,ignored:true,enabled:true,users:2,staleUndo:true,live:true,drift:0});
+    assert.ok(paging.drift<2);
   } finally {await browser.close();}
 }
 main().catch(e => { console.error(e);process.exitCode=1; });

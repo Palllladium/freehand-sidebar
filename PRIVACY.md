@@ -12,6 +12,7 @@ Applies to Freehand Sidebar 1.1 for Windows x64 with WSL. This is an independent
 
 - Configuring a provider passes connection details, including any API key you enter, to Freehand. Sign-in may open a provider's page in your browser. Model discovery can contact a configured service; local discovery queries a loopback port from WSL. Auto-connect can request ChatGPT usage in the background. Freehand 0.1.3 uses the Codex CLI account in the server environment and may refresh its credentials or query OpenAI even when the chat uses another provider.
 - Selected text and attached UTF-8 content can become part of the prompt. Attached images can be sent to Freehand and the model. Other files may be referenced by path and read later by tools. Review the draft before sending it.
+- A PDF marked **Temp copy** has no usable source path. Sending creates a separate file named `freehand-<random ID>-<label>.pdf` in Windows Temp and passes its WSL path, not inline PDF data, to Freehand. Copies can remain until manual or system cleanup, including if delivery fails. Remove the attachment before sending to avoid creating a copy.
 - To display a Markdown image near the viewport, the panel can request a local file through Freehand's session API. In trusted, automatically connected workspaces it can also read supported screenshots from Windows Temp. The panel does not automatically download external Markdown images. Rendering a preview is distinct from attaching an image to a message.
 
 ## Optional compatibility and runtime features (1.1.5+)
