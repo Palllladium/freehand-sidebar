@@ -18,7 +18,7 @@ import { initialLayout, validLayout, WorkspaceLayout } from './workspace';
 import { isRequest } from './requests';
 import { projectScripts, settingsRequest } from './settings';
 import { login } from './accounts';
-import { sourceReference } from './source-reference';
+import { markdownAnchorLine, sourceReference } from './source-reference';
 import { completeHistory, lastTurn } from './turn-outcome';
 import { localModels, wslExecutable, checkProject, connectToWsl, findLocalSource, shutDownWsl, toWindowsPath, toWslPath, WslSettings } from './wsl';
 
@@ -540,12 +540,17 @@ export function activate(context: vscode.ExtensionContext) {
       catch {
         await vscode.commands.executeCommand('revealFileInOS', uri);
       }
+      let missingAnchor = false;
       if (document) {
-        const position = document.validatePosition(new vscode.Position(reference.line - 1, reference.column - 1));
+        const section = reference.anchor ? markdownAnchorLine(document, reference.anchor) : undefined;
+        missingAnchor = !!reference.anchor && section === undefined;
+        const position = document.validatePosition(new vscode.Position(section ?? (reference.line - 1), reference.column - 1));
         await vscode.window.showTextDocument(document, { selection: new vscode.Range(position, position) });
       }
-      post({ type: 'sourceLocated', reference: raw, path: file });
-      publish({ status: file });
+      const target = reference.anchor ? `${file}#${reference.anchor}` : file;
+      post({ type: 'sourceLocated', reference: raw, path: target });
+      if (missingAnchor) publish({ status: `Opened ${file}, but section #${reference.anchor} was not found.`, statusKind: 'warning' });
+      else publish({ status: target });
     }
 
     async function projects() {

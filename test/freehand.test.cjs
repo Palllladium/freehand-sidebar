@@ -599,3 +599,23 @@ test('dropped PDFs use local references or bounded PDF bytes, never inline text'
   await assert.rejects(materializePdfs([item], async file=>{created = file;throw new Error();}),/paperclip/);
   await assert.rejects(fs.stat(created),{code:'ENOENT'});
 });
+
+test('local Markdown fragments select named anchors and heading slugs without changing the file path', () => {
+  const { markdownAnchorLine } = require('../out/source-reference');
+  const lines = ['# Server','```html','<a id="server"></a>','```','<a id="server"></a>',
+    "<a name='launch'></a>",'## Настройка сервера!','## Настройка сервера!'];
+  const doc = {lineCount:lines.length, lineAt:n => ({text:lines[n]})};
+  assert.deepEqual(sourceReference('docs/README.md#server', true),{path:'docs/README.md',line:1,column:1,anchor:'server'});
+  assert.equal(markdownAnchorLine(doc,'server'),4);
+  assert.equal(markdownAnchorLine(doc,'launch'),5);
+  assert.equal(markdownAnchorLine(doc,'absent'),undefined);
+  const slug = 'настройка-сервера';
+  const file = sourceReference('file:///mnt/c/my%20docs/setup.md#'+encodeURIComponent(slug),true);
+  assert.equal(file.path,'/mnt/c/my docs/setup.md');
+  assert.equal(markdownAnchorLine(doc,file.anchor),6);
+  assert.equal(markdownAnchorLine(doc,slug+'-1'),7);
+  assert.deepEqual(sourceReference('docs/README.md#L42-L60',true),{path:'docs/README.md',line:42,column:1});
+  for(const ignored of ['https://example.test/a.md#setup','//share/readme.md#foo','file://other/readme.md#foo',
+    'command:run.md#hello','docs/setup.md#bad%0Adata','file:///mnt/c/setup.md#bad%00data','#section'])
+    assert.equal(sourceReference(ignored,true),undefined);
+});

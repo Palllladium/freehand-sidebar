@@ -21,6 +21,15 @@ const vscode = {
   window: { registerWebviewViewProvider(_, p) { provider = p; }, state: { focused:true } },
   commands: { registerCommand() {} },
 };
+vscode.Uri.file = file => file;
+vscode.Position = class { constructor(line,character){Object.assign(this,{line,character});} };
+vscode.Range = class { constructor(start,end){Object.assign(this,{start,end});} };
+vscode.workspace.openTextDocument = async file => ({file,lineCount:3,
+  lineAt:n => ({text:['# Guide','', '<a id="install"></a>'][n]}),validatePosition:p => p});
+vscode.window.showTextDocument = async (doc, opts) => {
+  const {line,character} = opts.selection.start;
+  locations.push([doc.file,line,character]);
+};
 // Node resolves 'vscode' only inside an extension host.
 const Module = require('node:module');
 const originalLoad = Module._load;
@@ -32,11 +41,17 @@ require('../out/settings').settingsRequest = async (_, op) => {
   if (op.action === 'connections') { profileReads++; return []; }
   return [];
 };
+const locations = [];
+api.readFileInfo = async (_,session,path) => {
+  locations.push([session,path]);
+  return {path:'/demo/' + path};
+};
+require('../out/wsl').toWindowsPath = async (_,file) => 'C:' + file;
 const turns = process.env.FH_LARGE_CHATS ? 400 : 60;
 function history(id) {
   return Array.from({length:turns}, (_, n) => [
     {type:'user',text:`${id} request ${n}`,n},
-    {type:'assistant',text:`## ${id} answer ${n}\n\n` + 'Some **text** and $x^2$.\n\n'.repeat(n%6 + 1)},
+    {type:'assistant',text:`## ${id} answer ${n}\n\n` + 'Some **text** and $x^2$.\n\n'.repeat(n%6 + 1) + (n === turns-1 ? '**[Install guide](docs/README.md#install)**' : '')},
   ]).flat();
 }
 Object.assign(api, {
@@ -141,6 +156,11 @@ async function main() {
     }
     const started = Date.now();
     await open(a,'A');
+    const link = a.getByRole('button',{name:'Install guide'});
+    await link.click();
+    await a.locator('[title="/demo/docs/README.md#install"]').waitFor();
+    assert.deepEqual(locations,[['A','docs/README.md'],['C:/demo/docs/README.md',2,0]]);
+    console.log('Restored local Markdown link → authorized path → selected editor line OK');
     await a.locator('#draft').fill('keep A');
     await a.locator('#pane-split').click(); await a.locator('#split-existing').click();
     const list = b.locator('.session-group .session');

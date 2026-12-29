@@ -29,9 +29,9 @@ Try selecting a function in your editor and running **Freehand: Add Editor Selec
 
 Only open trusted projects. Freehand can read files, execute commands and send content to the selected provider.
 
-## What's new in 1.1.12
+## What's new in 1.1.13
 
-Reopen very large chats without waiting for the entire history. Load older turns on demand, answer agent questions in a new layout, and drop PDFs into the composer.
+Open links to local Markdown sections directly in VS Code, including from earlier conversations.
 
 | Sessions · Resume a project | Chat · Inspect commands, math and code |
 | --- | --- |

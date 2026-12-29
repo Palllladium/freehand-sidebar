@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.13
+
+- Open local Markdown links with named anchors or heading fragments in VS Code, including in restored chats.
+
 ## 1.1.12
 
 - Separate suggested answers from custom replies and keep long questions readable.

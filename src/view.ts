@@ -368,14 +368,15 @@ function mount(controls: PaneControls): ChatView {
       const reference = href ?? element.textContent ?? '';
       const file = sourceReference(reference, href !== null);
       if (!file) continue;
-      const label = element.textContent || file.path;
+      const destination = file.anchor ? `${file.path}#${file.anchor}` : file.path;
+      const label = element.textContent || destination;
       const button = node('button', label, 'source-link');
-      if (href && label !== file.path && label !== reference && file.path.includes('/')) {
+      if (href && !file.anchor && label !== file.path && label !== reference && file.path.includes('/')) {
         button.append(node('span', ` · ${file.path}`, 'source-path'));
       }
       button.setAttribute('type', 'button');
       button.dataset.sourceReference = reference;
-      button.title = sourcePaths.get(reference) ?? file.path;
+      button.title = sourcePaths.get(reference) ?? destination;
       button.addEventListener('click', () => host.postMessage({ type: 'openSource', reference }));
       element.replaceWith(button);
     }
